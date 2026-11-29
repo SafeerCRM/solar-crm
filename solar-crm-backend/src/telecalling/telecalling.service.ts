@@ -2866,12 +2866,33 @@ console.log(`Stage change check: contact ${contact.id} → ${(contact as any).st
   };
 }
 
-  async convertContactToMeeting(
+   async convertContactToMeeting(
   id: number,
   meetingManagerId: number,
   user: any,
   note?: string,
+  meetingRating?: number | null,
 ) {
+  let normalizedMeetingRating: number | undefined;
+
+  if (
+    meetingRating !== undefined &&
+    meetingRating !== null
+  ) {
+    if (
+      typeof meetingRating !== 'number' ||
+      !Number.isInteger(meetingRating) ||
+      meetingRating < 1 ||
+      meetingRating > 10
+    ) {
+      throw new BadRequestException(
+        'Meeting rating must be a whole number between 1 and 10',
+      );
+    }
+
+    normalizedMeetingRating = meetingRating;
+  }
+
   const contact = await this.contactRepository.findOne({
     where: { id },
   });
@@ -3027,25 +3048,53 @@ const finalMeetingNotes = latestContext
     throw new BadRequestException('Unable to create or load lead');
   }
 
-  const existingMeeting = await this.meetingRepository
+    const existingMeeting = await this.meetingRepository
     .createQueryBuilder('meeting')
     .leftJoinAndSelect('meeting.lead', 'lead')
     .where('lead.id = :leadId', { leadId: lead.id })
-    .orderBy('meeting.createdAt', 'DESC')
+    .orderBy('meeting.updatedAt', 'DESC')
+    .addOrderBy('meeting.createdAt', 'DESC')
+    .addOrderBy('meeting.id', 'DESC')
     .getOne();
 
 
 
-  if (existingMeeting) {
+    if (existingMeeting) {
     await this.meetingRepository.update(existingMeeting.id, {
+      ...(
+        normalizedMeetingRating !== undefined &&
+        normalizedMeetingRating !==
+          (existingMeeting.meetingRating ?? null)
+          ? {
+              meetingRating: normalizedMeetingRating,
+              meetingRatedBy: user.id,
+              meetingRatedAt: new Date(),
+            }
+          : {}
+      ),
+
       assignedTo: meetingManager.id,
       assignedToName: meetingManager.name,
       notes: `Reassigned from telecalling contact by ${user.name}\n\nLatest Context:\n${finalMeetingNotes}`,
       scheduledAt: new Date(),
     } as any);
-  } else {
+    } else {
     await this.meetingRepository.save({
       lead: { id: lead.id },
+
+      meetingRating:
+        normalizedMeetingRating ?? null,
+
+      meetingRatedBy:
+        normalizedMeetingRating !== undefined
+          ? user.id
+          : null,
+
+      meetingRatedAt:
+        normalizedMeetingRating !== undefined
+          ? new Date()
+          : null,
+
       customerName: contact.name || 'Unknown',
       mobile: normalizedPhone,
       address: contact.address || contact.location || contact.city || '',

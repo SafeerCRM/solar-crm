@@ -89,12 +89,21 @@ solarStoreName: string | null;
   })
   meetingCategory: MeetingCategory;
 
-  @Column({
+    @Column({
     type: 'enum',
     enum: MeetingStatus,
     default: MeetingStatus.SCHEDULED,
   })
   status: MeetingStatus;
+
+  @Column({ type: 'integer', nullable: true })
+  meetingRating: number | null;
+
+  @Column({ type: 'integer', nullable: true })
+  meetingRatedBy: number | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  meetingRatedAt: Date | null;
 
   @Column({ type: 'text', nullable: true })
   notes?: string;

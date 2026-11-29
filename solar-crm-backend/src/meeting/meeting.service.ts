@@ -25,7 +25,7 @@ import {
 import { FollowUp } from '../followup/follow-up.entity';
 import { CreateMeetingDto } from './dto/create-meeting.dto';
 import { UpdateMeetingDto } from './dto/update-meeting.dto';
-import { UserRole } from '../users/user.entity';
+import { User, UserRole } from '../users/user.entity';
 import { Lead } from '../leads/lead.entity';
 import { SolarStore, SolarStoreStatus } from '../solar-store/solar-store.entity';
 import { ProjectService } from '../project/project.service';
@@ -212,8 +212,11 @@ if (meeting.meetingGroupId != null) {
   };
 }
   constructor(
-  @InjectRepository(Meeting)
+   @InjectRepository(Meeting)
   private readonly meetingRepository: Repository<Meeting>,
+
+  @InjectRepository(User)
+  private readonly userRepository: Repository<User>,
 
   @InjectRepository(Lead)
 private readonly leadRepository: Repository<Lead>,
@@ -257,6 +260,39 @@ private readonly solarMitraReferralRepository:
 
   private getCurrentUserId(user: any): number {
     return Number(user?.id ?? user?.sub);
+  }
+
+    normalizeMeetingRating(value: any): number | null {
+    if (
+      value === undefined ||
+      value === null ||
+      value === ''
+    ) {
+      return null;
+    }
+
+    if (
+      typeof value !== 'number' &&
+      typeof value !== 'string'
+    ) {
+      throw new BadRequestException(
+        'Meeting rating must be a whole number between 1 and 10',
+      );
+    }
+
+    const numericValue = Number(value);
+
+    if (
+      !Number.isInteger(numericValue) ||
+      numericValue < 1 ||
+      numericValue > 10
+    ) {
+      throw new BadRequestException(
+        'Meeting rating must be a whole number between 1 and 10',
+      );
+    }
+
+    return numericValue;
   }
 
   private getCurrentUserName(user: any): string {
@@ -699,7 +735,23 @@ if (this.isBroadMeetingAccessRole(user)) {
       assignedToName: updates.assignedToName ?? baseMeeting.assignedToName,
       meetingType: updates.meetingType ?? baseMeeting.meetingType,
       meetingCategory: updates.meetingCategory ?? baseMeeting.meetingCategory,
-      status: updates.status ?? baseMeeting.status,
+           status: updates.status ?? baseMeeting.status,
+
+      meetingRating:
+        updates.meetingRating !== undefined
+          ? updates.meetingRating
+          : baseMeeting.meetingRating ?? null,
+
+      meetingRatedBy:
+        updates.meetingRatedBy !== undefined
+          ? updates.meetingRatedBy
+          : baseMeeting.meetingRatedBy ?? null,
+
+      meetingRatedAt:
+        updates.meetingRatedAt !== undefined
+          ? updates.meetingRatedAt
+          : baseMeeting.meetingRatedAt ?? null,
+
       notes: updates.notes ?? baseMeeting.notes,
       reason: updates.reason ?? baseMeeting.reason,
       outcome: updates.outcome ?? baseMeeting.outcome,
@@ -831,8 +883,12 @@ proposedSystemKw:
 }
 
     async create(createMeetingDto: CreateMeetingDto, user: any): Promise<Meeting> {
-    const currentUserId = this.getCurrentUserId(user);
+  const currentUserId = this.getCurrentUserId(user);
 const currentUserName = this.getCurrentUserName(user);
+
+const meetingRating = this.normalizeMeetingRating(
+  createMeetingDto.meetingRating,
+);
 
 let verifiedSolarStore: SolarStore | null = null;
 
@@ -968,6 +1024,18 @@ if (
 
 const meetingData: Partial<Meeting> = {
   ...(createMeetingDto as any),
+
+  meetingRating,
+
+  meetingRatedBy:
+    meetingRating !== null
+      ? currentUserId
+      : null,
+
+  meetingRatedAt:
+    meetingRating !== null
+      ? new Date()
+      : null,
 
   solarStoreId: verifiedSolarStore
     ? verifiedSolarStore.id
@@ -1210,6 +1278,57 @@ solarMiterPhone: this.isSolarFranchise(user)
     });
   }
 
+    // Meeting Rating filters
+  const ratingFrom = this.normalizeMeetingRating(
+    query?.ratingFrom,
+  );
+
+  const ratingTo = this.normalizeMeetingRating(
+    query?.ratingTo,
+  );
+
+  const ratingStatus = String(
+    query?.ratingStatus || 'ALL',
+  )
+    .trim()
+    .toUpperCase();
+
+  if (
+    ratingFrom !== null &&
+    ratingTo !== null &&
+    ratingFrom > ratingTo
+  ) {
+    throw new BadRequestException(
+      'Rating From cannot be greater than Rating To',
+    );
+  }
+
+  if (ratingStatus === 'UNRATED') {
+    qb.andWhere(
+      'meeting.meetingRating IS NULL',
+    );
+  } else {
+    if (ratingStatus === 'RATED') {
+      qb.andWhere(
+        'meeting.meetingRating IS NOT NULL',
+      );
+    }
+
+    if (ratingFrom !== null) {
+      qb.andWhere(
+        'meeting.meetingRating >= :ratingFrom',
+        { ratingFrom },
+      );
+    }
+
+    if (ratingTo !== null) {
+      qb.andWhere(
+        'meeting.meetingRating <= :ratingTo',
+        { ratingTo },
+      );
+    }
+  }
+
   if (query?.status) {
     qb.andWhere(
       'meeting.status = :status',
@@ -1418,6 +1537,55 @@ if (
 return qb;
 }
 
+private applyMeetingListSorting(
+  qb: SelectQueryBuilder<Meeting>,
+  query: any,
+): SelectQueryBuilder<Meeting> {
+  const ratingSort = String(
+    query?.ratingSort || '',
+  )
+    .trim()
+    .toUpperCase();
+
+  if (
+    ratingSort === 'ASC' ||
+    ratingSort === 'DESC'
+  ) {
+    return qb
+      .orderBy(
+        'meeting.meetingRating',
+        ratingSort === 'ASC' ? 'ASC' : 'DESC',
+        'NULLS LAST',
+      )
+      .addOrderBy(
+        'meeting.scheduledAt',
+        'DESC',
+      )
+      .addOrderBy(
+        'meeting.updatedAt',
+        'DESC',
+      )
+      .addOrderBy(
+        'meeting.id',
+        'DESC',
+      );
+  }
+
+  return qb
+    .orderBy(
+      'meeting.scheduledAt',
+      'DESC',
+    )
+    .addOrderBy(
+      'meeting.updatedAt',
+      'DESC',
+    )
+    .addOrderBy(
+      'meeting.id',
+      'DESC',
+    );
+}
+
   async findAll(
   query: any,
   user: any,
@@ -1447,22 +1615,14 @@ return qb;
     user,
   );
 
-  const [data, total] = await qb
-  .orderBy(
-    'meeting.scheduledAt',
-    'DESC',
-  )
-  .addOrderBy(
-    'meeting.updatedAt',
-    'DESC',
-  )
-  .addOrderBy(
-    'meeting.id',
-    'DESC',
-  )
-  .skip(skip)
-  .take(limit)
-  .getManyAndCount();
+    const [data, total] =
+    await this.applyMeetingListSorting(
+      qb,
+      query,
+    )
+      .skip(skip)
+      .take(limit)
+      .getManyAndCount();
 
 const groupIds = Array.from(
   new Set(
@@ -1610,7 +1770,7 @@ async exportCsv(
     );
   }
 
-  const meetings = await this
+   const qb = this
     .buildMeetingListQuery(filters, user)
     .select([
       'meeting.id',
@@ -1620,20 +1780,14 @@ async exportCsv(
       'meeting.gpsAddress',
       'meeting.scheduledAt',
       'meeting.updatedAt',
-    ])
-    .orderBy(
-      'meeting.scheduledAt',
-      'DESC',
-    )
-    .addOrderBy(
-      'meeting.updatedAt',
-      'DESC',
-    )
-    .addOrderBy(
-      'meeting.id',
-      'DESC',
-    )
-    .getMany();
+      'meeting.meetingRating',
+    ]);
+
+  const meetings =
+    await this.applyMeetingListSorting(
+      qb,
+      filters,
+    ).getMany();
 
   const escapeCsv = (value: any) => {
     if (
@@ -1649,10 +1803,11 @@ async exportCsv(
     return `"${stringValue}"`;
   };
 
-  const headers = [
+    const headers = [
     'Name',
     'Phone Number',
     'City',
+    'Meeting Rating',
   ];
 
   const rows = meetings.map((meeting) => {
@@ -1670,10 +1825,11 @@ async exportCsv(
           '',
       ).trim();
 
-    return [
+        return [
       meeting.customerName || '',
       meeting.mobile || '',
       city,
+      meeting.meetingRating ?? 'Not Rated',
     ]
       .map(escapeCsv)
       .join(',');
@@ -1706,13 +1862,36 @@ async exportCsv(
         },
       ]
     : [{ meetingGroupId: groupId }, { id: groupId }],
-  order: { updatedAt: 'DESC', createdAt: 'DESC' },
+    order: {
+    updatedAt: 'DESC',
+    createdAt: 'DESC',
+    id: 'DESC',
+  },
 });
 
-    const latestMeeting = history[0] || meeting;
+        const latestMeeting = history[0] || meeting;
+
+    const meetingRatedByUser =
+      latestMeeting.meetingRatedBy
+        ? await this.userRepository.findOne({
+            where: {
+              id: Number(latestMeeting.meetingRatedBy),
+            },
+          })
+        : null;
 
     return {
-      latestMeeting,
+      latestMeeting: {
+        ...latestMeeting,
+
+        meetingRatedByName:
+          meetingRatedByUser?.name ||
+          (
+            latestMeeting.meetingRatedBy
+              ? `User #${latestMeeting.meetingRatedBy}`
+              : null
+          ),
+      },
       history,
     };
   }
@@ -1896,34 +2075,162 @@ async bulkReassignMeetings(
   },
   user: any,
 ) {
-  if (!this.isOwner(user) && !this.isMarketingHead(user)) {
+  if (
+    !this.isOwner(user) &&
+    !this.isMarketingHead(user)
+  ) {
     throw new ForbiddenException(
       'Only owner or marketing head can bulk reassign meetings',
     );
   }
 
   const assignedTo = Number(body.assignedTo);
-  const assignedToName = String(body.assignedToName || '').trim();
+  const assignedToName = String(
+    body.assignedToName || '',
+  ).trim();
+
   const filters = body.filters || {};
 
-  if (!assignedTo || Number.isNaN(assignedTo)) {
-    throw new BadRequestException('Valid meeting manager is required');
+  if (
+    !Number.isInteger(assignedTo) ||
+    assignedTo <= 0
+  ) {
+    throw new BadRequestException(
+      'Valid meeting manager is required',
+    );
   }
 
   if (!assignedToName) {
-    throw new BadRequestException('Meeting manager name is required');
+    throw new BadRequestException(
+      'Meeting manager name is required',
+    );
   }
 
+  const ratingStatus = String(
+    filters.ratingStatus || 'ALL',
+  ).trim().toUpperCase();
+
+  if (
+    !['ALL', 'RATED', 'UNRATED'].includes(
+      ratingStatus,
+    )
+  ) {
+    throw new BadRequestException(
+      'Invalid rating status',
+    );
+  }
+
+  const ratingFrom =
+    ratingStatus === 'UNRATED'
+      ? null
+      : this.normalizeMeetingRating(
+          filters.ratingFrom,
+        );
+
+  const ratingTo =
+    ratingStatus === 'UNRATED'
+      ? null
+      : this.normalizeMeetingRating(
+          filters.ratingTo,
+        );
+
+  if (
+    ratingFrom !== null &&
+    ratingTo !== null &&
+    ratingFrom > ratingTo
+  ) {
+    throw new BadRequestException(
+      'Rating From cannot be greater than Rating To',
+    );
+  }
+
+  const cleanFilter = (value: any) =>
+    String(value ?? '').trim();
+
+  const pendingFromDays = cleanFilter(
+    filters.pendingFromDays,
+  );
+
+  const pendingToDays = cleanFilter(
+    filters.pendingToDays,
+  );
+
+  for (const value of [
+    pendingFromDays,
+    pendingToDays,
+  ]) {
+    if (
+      value !== '' &&
+      (
+        !Number.isInteger(Number(value)) ||
+        Number(value) < 0
+      )
+    ) {
+      throw new BadRequestException(
+        'Invalid pending days filter',
+      );
+    }
+  }
+
+  if (
+    pendingFromDays !== '' &&
+    pendingToDays !== '' &&
+    Number(pendingFromDays) >
+      Number(pendingToDays)
+  ) {
+    throw new BadRequestException(
+      'Pending From Days cannot be greater than Pending To Days',
+    );
+  }
+
+  const safeFilters = {
+    assignedTo: cleanFilter(
+      filters.assignedTo,
+    ),
+    assignedToName: cleanFilter(
+      filters.assignedToName,
+    ),
+    status: cleanFilter(filters.status),
+    meetingCategory: cleanFilter(
+      filters.meetingCategory,
+    ),
+    month: cleanFilter(filters.month),
+    customerName: cleanFilter(
+      filters.customerName,
+    ),
+    mobile: cleanFilter(filters.mobile),
+    location: cleanFilter(filters.location),
+
+    pendingFromDays,
+    pendingToDays,
+
+    followUpFilter: cleanFilter(
+      filters.followUpFilter || 'WITHOUT',
+    ).toUpperCase(),
+
+    ratingFrom,
+    ratingTo,
+    ratingStatus,
+
+    includeHistory: 'false',
+    latestOnly: 'true',
+  };
+
   const hasAnyFilter =
-  !!String(filters.assignedTo || '').trim() ||
-  !!String(filters.status || '').trim() ||
-  !!String(filters.meetingCategory || '').trim() ||
-  !!String(filters.month || '').trim() ||
-  !!String(filters.customerName || '').trim() ||
-  !!String(filters.mobile || '').trim() ||
-  !!String(filters.location || '').trim() ||
-  !!String(filters.pendingFromDays || '').trim() ||
-  !!String(filters.pendingToDays || '').trim();
+    !!safeFilters.assignedTo ||
+    !!safeFilters.assignedToName ||
+    !!safeFilters.status ||
+    !!safeFilters.meetingCategory ||
+    !!safeFilters.month ||
+    !!safeFilters.customerName ||
+    !!safeFilters.mobile ||
+    !!safeFilters.location ||
+    pendingFromDays !== '' ||
+    pendingToDays !== '' ||
+    ratingFrom !== null ||
+    ratingTo !== null ||
+    ratingStatus === 'RATED' ||
+    ratingStatus === 'UNRATED';
 
   if (!hasAnyFilter) {
     throw new BadRequestException(
@@ -1931,7 +2238,13 @@ async bulkReassignMeetings(
     );
   }
 
-  const qb = this.meetingRepository
+  const matchingMeetingsQuery =
+    this.buildMeetingListQuery(
+      safeFilters,
+      user,
+    ).select('meeting.id');
+
+  const result = await this.meetingRepository
     .createQueryBuilder()
     .update(Meeting)
     .set({
@@ -1939,140 +2252,18 @@ async bulkReassignMeetings(
       assignedToName,
       updatedBy: this.getCurrentUserId(user),
       updatedByName: this.getCurrentUserName(user),
-    });
-
-  const conditions: string[] = [];
-  const params: any = {};
-
-  if (filters.assignedTo) {
-    conditions.push('"assignedTo" = :currentAssignedTo');
-    params.currentAssignedTo = Number(filters.assignedTo);
-  }
-
-  if (filters.status) {
-    conditions.push('"status" = :status');
-    params.status = filters.status;
-  }
-
-  if (filters.meetingCategory) {
-    conditions.push('"meetingCategory" = :meetingCategory');
-    params.meetingCategory = filters.meetingCategory;
-  }
-
-  if (filters.month) {
-    conditions.push(`TO_CHAR("scheduledAt", 'YYYY-MM') = :month`);
-    params.month = filters.month;
-  }
-
-  if (filters.customerName) {
-    conditions.push('"customerName" ILIKE :customerName');
-    params.customerName = `%${filters.customerName}%`;
-  }
-
-  if (filters.mobile) {
-    conditions.push('"mobile" ILIKE :mobile');
-    params.mobile = `%${filters.mobile}%`;
-  }
-
-  if (filters.location) {
-    conditions.push(
-      '("address" ILIKE :location OR "gpsAddress" ILIKE :location)',
-    );
-    params.location = `%${filters.location}%`;
-  }
-
-  const hasPendingAgeFilter =
-  !!String(
-    filters.pendingFromDays || '',
-  ).trim() ||
-  !!String(
-    filters.pendingToDays || '',
-  ).trim();
-
-if (hasPendingAgeFilter) {
-  conditions.push(`
-    NOT EXISTS (
-      SELECT 1
-      FROM "follow_up" "existingFollowUp"
-      INNER JOIN "meeting" "followUpMeeting"
-        ON "followUpMeeting"."id" =
-          "existingFollowUp"."meetingId"
-      WHERE
-        "existingFollowUp"."meetingId"
-          IS NOT NULL
-        AND COALESCE(
-          "followUpMeeting"."meetingGroupId",
-          "followUpMeeting"."id"
-        ) = COALESCE(
-          "Meeting"."meetingGroupId",
-          "Meeting"."id"
-        )
+    })
+    .where(
+      `"id" IN (${matchingMeetingsQuery.getQuery()})`,
     )
-  `);
-}
-
-if (
-  String(
-    filters.pendingFromDays || '',
-  ).trim()
-) {
-  conditions.push(`
-    (
-      CURRENT_DATE -
-      (
-        SELECT MIN(
-          "pendingMeeting"."createdAt"::date
-        )
-        FROM "meeting" "pendingMeeting"
-        WHERE COALESCE(
-          "pendingMeeting"."meetingGroupId",
-          "pendingMeeting"."id"
-        ) = COALESCE(
-          "Meeting"."meetingGroupId",
-          "Meeting"."id"
-        )
-      )
-    ) >= :pendingFromDays
-  `);
-
-  params.pendingFromDays =
-    Number(filters.pendingFromDays);
-}
-
-if (
-  String(
-    filters.pendingToDays || '',
-  ).trim()
-) {
-  conditions.push(`
-    (
-      CURRENT_DATE -
-      (
-        SELECT MIN(
-          "pendingMeeting"."createdAt"::date
-        )
-        FROM "meeting" "pendingMeeting"
-        WHERE COALESCE(
-          "pendingMeeting"."meetingGroupId",
-          "pendingMeeting"."id"
-        ) = COALESCE(
-          "Meeting"."meetingGroupId",
-          "Meeting"."id"
-        )
-      )
-    ) <= :pendingToDays
-  `);
-
-  params.pendingToDays =
-    Number(filters.pendingToDays);
-}
-
-  qb.where(conditions.join(' AND '), params);
-
-  const result = await qb.execute();
+    .setParameters(
+      matchingMeetingsQuery.getParameters(),
+    )
+    .execute();
 
   return {
-    message: 'Filtered meetings reassigned successfully',
+    message:
+      'Filtered meetings reassigned successfully',
     affected: result.affected || 0,
     assignedTo,
     assignedToName,
@@ -2084,9 +2275,52 @@ if (
     updateMeetingDto: UpdateMeetingDto,
     user: any,
   ): Promise<Meeting> {
-    const existingMeeting = await this.getAccessibleMeeting(id, user);
+      const existingMeeting = await this.getAccessibleMeeting(id, user);
 
 this.assertCanModifyMeeting(existingMeeting, user);
+
+const requestedMeetingRating =
+  updateMeetingDto.meetingRating !== undefined
+    ? this.normalizeMeetingRating(
+        updateMeetingDto.meetingRating,
+      )
+    : undefined;
+
+const isRatingOnlyUpdate =
+  requestedMeetingRating !== undefined &&
+  Object.keys(updateMeetingDto).filter(
+    (key) =>
+      key !== 'meetingRating' &&
+      (updateMeetingDto as any)[key] !== undefined,
+  ).length === 0;
+
+if (isRatingOnlyUpdate) {
+  if (
+    (existingMeeting.meetingRating ?? null) ===
+    requestedMeetingRating
+  ) {
+    return existingMeeting;
+  }
+
+  const ratingUpdate = {
+    meetingRating: requestedMeetingRating ?? null,
+    meetingRatedBy: this.getCurrentUserId(user),
+    meetingRatedAt: new Date(),
+
+    // Preserve the existing meeting version order.
+    updatedAt: existingMeeting.updatedAt,
+  };
+
+  await this.meetingRepository.update(
+    existingMeeting.id,
+    ratingUpdate,
+  );
+
+  return {
+    ...existingMeeting,
+    ...ratingUpdate,
+  };
+}
 
 if (this.isSolarStore(user)) {
   const requestedLeadId = (updateMeetingDto as any).leadId;
@@ -2139,10 +2373,29 @@ const currentUserId = this.getCurrentUserId(user);
     existingMeeting.assignedToName || this.getCurrentUserName(user);
 }
 
-    const version = await this.buildMeetingVersion(
+       const version = await this.buildMeetingVersion(
   existingMeeting,
   {
     ...updateMeetingDto,
+
+    meetingRating:
+      requestedMeetingRating !== undefined
+        ? requestedMeetingRating
+        : existingMeeting.meetingRating ?? null,
+
+    meetingRatedBy:
+      requestedMeetingRating !== undefined &&
+      requestedMeetingRating !==
+        (existingMeeting.meetingRating ?? null)
+        ? currentUserId
+        : existingMeeting.meetingRatedBy ?? null,
+
+    meetingRatedAt:
+      requestedMeetingRating !== undefined &&
+      requestedMeetingRating !==
+        (existingMeeting.meetingRating ?? null)
+        ? new Date()
+        : existingMeeting.meetingRatedAt ?? null,
 
     solarStoreId: existingMeeting.solarStoreId ?? null,
     solarStoreName: existingMeeting.solarStoreName ?? null,

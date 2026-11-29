@@ -857,11 +857,12 @@ convertContactToLead(
   );
 }
 
-  @Post('contacts/:id/convert-to-meeting')
+   @Post('contacts/:id/convert-to-meeting')
 convertContactToMeeting(
   @Param('id', ParseIntPipe) id: number,
   @Body('meetingManagerId') meetingManagerId: number,
   @Body('note') note: string,
+  @Body('meetingRating') meetingRating: number | null,
   @CurrentUser() user: any,
 ) {
   return this.telecallingService.convertContactToMeeting(
@@ -869,6 +870,7 @@ convertContactToMeeting(
     Number(meetingManagerId),
     user,
     note,
+    meetingRating,
   );
 }
 

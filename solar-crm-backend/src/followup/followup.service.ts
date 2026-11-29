@@ -13,6 +13,7 @@ import {
 } from 'typeorm';
 import { FollowUp, FollowUpStatus } from './follow-up.entity';
 import { Lead } from '../leads/lead.entity';
+import { Meeting } from '../meeting/meeting.entity';
 import { UserRole } from '../users/user.entity';
 
 @Injectable()
@@ -23,6 +24,9 @@ export class FollowupService {
 
     @InjectRepository(Lead)
     private readonly leadRepository: Repository<Lead>,
+
+        @InjectRepository(Meeting)
+    private readonly meetingRepository: Repository<Meeting>,
   ) {}
 
   private getRoles(user: any): string[] {
@@ -470,6 +474,196 @@ const sourceModule = String(data.sourceModule || 'FOLLOWUP').toUpperCase();
   return this.followUpRepository.save(followUp);
 }
 
+private async attachMeetingRatings(
+  followups: FollowUp[],
+  user: any,
+) {
+  const meetingIds = [
+    ...new Set(
+      followups
+        .filter(
+          (item) =>
+            String(item.sourceModule || '')
+              .trim()
+              .toUpperCase() === 'MEETING',
+        )
+        .map((item) => Number(item.meetingId))
+        .filter(
+          (id) =>
+            Number.isInteger(id) && id > 0,
+        ),
+    ),
+  ];
+
+  if (meetingIds.length === 0) {
+    return followups;
+  }
+
+  const linkedMeetings =
+    await this.meetingRepository
+      .createQueryBuilder('linkedMeeting')
+      .select([
+        'linkedMeeting.id',
+        'linkedMeeting.meetingGroupId',
+      ])
+      .where(
+        'linkedMeeting.id IN (:...meetingIds)',
+        { meetingIds },
+      )
+      .getMany();
+
+  const groupIds = [
+    ...new Set(
+      linkedMeetings.map(
+        (meeting) =>
+          meeting.meetingGroupId || meeting.id,
+      ),
+    ),
+  ];
+
+  if (groupIds.length === 0) {
+    return followups;
+  }
+
+  const latestMeetings =
+    await this.meetingRepository
+      .createQueryBuilder('meeting')
+      .select([
+        'meeting.id',
+        'meeting.meetingGroupId',
+        'meeting.meetingRating',
+        'meeting.meetingRatedBy',
+        'meeting.meetingRatedAt',
+        'meeting.assignedTo',
+        'meeting.createdBy',
+        'meeting.solarStoreId',
+        'meeting.meetingCategory',
+      ])
+      .distinctOn([
+        'COALESCE(meeting.meetingGroupId, meeting.id)',
+      ])
+      .where(
+        'COALESCE(meeting.meetingGroupId, meeting.id) IN (:...groupIds)',
+        { groupIds },
+      )
+      .orderBy(
+        'COALESCE(meeting.meetingGroupId, meeting.id)',
+        'ASC',
+      )
+      .addOrderBy('meeting.updatedAt', 'DESC')
+      .addOrderBy('meeting.createdAt', 'DESC')
+      .addOrderBy('meeting.id', 'DESC')
+      .getMany();
+
+  const linkedMeetingMap = new Map(
+    linkedMeetings.map((meeting) => [
+      meeting.id,
+      meeting.meetingGroupId || meeting.id,
+    ]),
+  );
+
+  const latestMeetingMap = new Map(
+    latestMeetings.map((meeting) => [
+      meeting.meetingGroupId || meeting.id,
+      meeting,
+    ]),
+  );
+
+  const currentUserId =
+    this.getCurrentUserId(user);
+
+    const roles = this.getRoles(user);
+
+  const activeSolarStoreIds = new Set<number>();
+
+  if (roles.includes(UserRole.SOLAR_STORE)) {
+    const stores = await this.meetingRepository.manager.query(
+      `
+        SELECT "id"
+        FROM "solar_store"
+        WHERE "linkedUserId" = $1
+          AND "status" = 'ACTIVE'
+          AND "isHidden" = false
+      `,
+      [currentUserId],
+    );
+
+    for (const store of stores) {
+      activeSolarStoreIds.add(Number(store.id));
+    }
+  }
+
+  return followups.map((item) => {
+    const source = String(
+      item.sourceModule || '',
+    ).trim().toUpperCase();
+
+    if (
+      source !== 'MEETING' ||
+      !item.meetingId
+    ) {
+      return item;
+    }
+
+    const groupId = linkedMeetingMap.get(
+      Number(item.meetingId),
+    );
+
+    const meeting = groupId
+      ? latestMeetingMap.get(groupId)
+      : undefined;
+
+    if (!meeting) {
+      return item;
+    }
+
+    const isOwnMeeting =
+      Number(meeting.assignedTo) === currentUserId ||
+      Number(meeting.createdBy) === currentUserId;
+
+        const canViewMeetingRating =
+      roles.includes(UserRole.SOLAR_STORE)
+        ? activeSolarStoreIds.has(
+            Number(meeting.solarStoreId),
+          )
+        : roles.includes(UserRole.OWNER)
+          ? true
+          : roles.includes(UserRole.SOLAR_FRANCHISE) ||
+              roles.includes(UserRole.LEAD_MANAGER)
+            ? isOwnMeeting
+            : roles.includes(UserRole.MARKETING_HEAD) ||
+                roles.includes(UserRole.PROJECT_MANAGER) ||
+                roles.includes(UserRole.MEETING_ASSISTANT)
+              ? meeting.meetingCategory !== 'SOLARMITER'
+              : isOwnMeeting;
+
+    if (!canViewMeetingRating) {
+      return item;
+    }
+
+    return {
+      ...item,
+      meeting: {
+        id: meeting.id,
+        meetingGroupId:
+          meeting.meetingGroupId || meeting.id,
+        meetingRating:
+          meeting.meetingRating ?? null,
+        meetingRatedBy:
+          meeting.meetingRatedBy ?? null,
+        meetingRatedAt:
+          meeting.meetingRatedAt ?? null,
+        assignedTo:
+          meeting.assignedTo ?? null,
+        createdBy:
+          meeting.createdBy ?? null,
+        solarStoreId:
+          meeting.solarStoreId ?? null,
+      },
+    };
+  });
+}
+
   async findAll(
   user: any,
   page = 1,
@@ -601,8 +795,8 @@ const sourceModule = String(data.sourceModule || 'FOLLOWUP').toUpperCase();
       .take(safeLimit)
       .getManyAndCount();
 
-  return {
-    data,
+    return {
+    data: await this.attachMeetingRatings(data, user),
     total,
     page: safePage,
     limit: safeLimit,
@@ -610,77 +804,90 @@ const sourceModule = String(data.sourceModule || 'FOLLOWUP').toUpperCase();
 }
 
   async findToday(user: any) {
-    const start = new Date();
-    start.setHours(0, 0, 0, 0);
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
 
-    const end = new Date();
-    end.setHours(23, 59, 59, 999);
+  const end = new Date();
+  end.setHours(23, 59, 59, 999);
 
-    if (this.isProjectManager(user)) {
-  return [];
-}
+  if (this.isProjectManager(user)) {
+    return [];
+  }
 
-if (this.isSolarStore(user)) {
-  const currentUserId = this.getCurrentUserId(user);
+  if (this.isSolarStore(user)) {
+    const currentUserId =
+      this.getCurrentUserId(user);
 
-  return this.followUpRepository
-    .createQueryBuilder('followUp')
-    .leftJoinAndSelect('followUp.lead', 'lead')
-    .where(
-      'followUp.followUpDate BETWEEN :start AND :end',
-      { start, end },
-    )
-    .andWhere(
-      `"lead"."solarStoreId" IN (
-        SELECT "store"."id"
-        FROM "solar_store" "store"
-        WHERE "store"."linkedUserId" = :currentUserId
-          AND "store"."status" = :activeStoreStatus
-          AND "store"."isHidden" = false
-      )`,
-      {
-        currentUserId,
-        activeStoreStatus: 'ACTIVE',
-      },
-    )
-    .orderBy('followUp.followUpDate', 'ASC')
-    .getMany();
-}
+    const data = await this.followUpRepository
+      .createQueryBuilder('followUp')
+      .leftJoinAndSelect('followUp.lead', 'lead')
+      .where(
+        'followUp.followUpDate BETWEEN :start AND :end',
+        { start, end },
+      )
+      .andWhere(
+        `"lead"."solarStoreId" IN (
+          SELECT "store"."id"
+          FROM "solar_store" "store"
+          WHERE "store"."linkedUserId" = :currentUserId
+            AND "store"."status" = :activeStoreStatus
+            AND "store"."isHidden" = false
+        )`,
+        {
+          currentUserId,
+          activeStoreStatus: 'ACTIVE',
+        },
+      )
+      .orderBy('followUp.followUpDate', 'ASC')
+      .getMany();
 
-if (this.isMeetingAssistant(user)) {
-  return this.followUpRepository.find({
-    where: {
-      sourceModule: 'MEETING',
-      followUpDate: Between(start, end),
-    },
-    relations: ['lead'],
-    order: { followUpDate: 'ASC' },
-  });
-}
+    return this.attachMeetingRatings(data, user);
+  }
 
-        if (this.isOwnAssignedOnlyRole(user)) {
-      const currentUserId = this.getCurrentUserId(user);
-
-      return this.followUpRepository
-        .createQueryBuilder('followUp')
-        .leftJoinAndSelect('followUp.lead', 'lead')
-        .where('followUp.followUpDate BETWEEN :start AND :end', { start, end })
-        .andWhere(
-          '(followUp.assignedTo = :currentUserId OR followUp.createdBy = :currentUserId OR lead.assignedTo = :currentUserId OR lead.createdBy = :currentUserId OR lead.originTelecallerId = :currentUserId)',
-          { currentUserId },
-        )
-        .orderBy('followUp.followUpDate', 'ASC')
-        .getMany();
-    }
-
-    return this.followUpRepository.find({
+  if (this.isMeetingAssistant(user)) {
+    const data = await this.followUpRepository.find({
       where: {
+        sourceModule: 'MEETING',
         followUpDate: Between(start, end),
       },
       relations: ['lead'],
       order: { followUpDate: 'ASC' },
     });
+
+    return this.attachMeetingRatings(data, user);
   }
+
+  if (this.isOwnAssignedOnlyRole(user)) {
+    const currentUserId =
+      this.getCurrentUserId(user);
+
+    const data = await this.followUpRepository
+      .createQueryBuilder('followUp')
+      .leftJoinAndSelect('followUp.lead', 'lead')
+      .where(
+        'followUp.followUpDate BETWEEN :start AND :end',
+        { start, end },
+      )
+      .andWhere(
+        '(followUp.assignedTo = :currentUserId OR followUp.createdBy = :currentUserId OR lead.assignedTo = :currentUserId OR lead.createdBy = :currentUserId OR lead.originTelecallerId = :currentUserId)',
+        { currentUserId },
+      )
+      .orderBy('followUp.followUpDate', 'ASC')
+      .getMany();
+
+    return this.attachMeetingRatings(data, user);
+  }
+
+  const data = await this.followUpRepository.find({
+    where: {
+      followUpDate: Between(start, end),
+    },
+    relations: ['lead'],
+    order: { followUpDate: 'ASC' },
+  });
+
+  return this.attachMeetingRatings(data, user);
+}
 
   async findOverdue(user: any, page = 1, limit = 20) {
   if (this.isProjectManager(user)) {
@@ -748,16 +955,25 @@ const qb = this.followUpRepository
     .take(safeLimit)
     .getManyAndCount();
 
-  return {
-    data,
+    return {
+    data: await this.attachMeetingRatings(data, user),
     total,
     page: safePage,
     limit: safeLimit,
   };
 }
 
-  async findOne(id: number, user: any) {
-    return this.getAccessibleFollowUp(id, user);
+    async findOne(id: number, user: any) {
+    const followUp =
+      await this.getAccessibleFollowUp(id, user);
+
+    const [data] =
+      await this.attachMeetingRatings(
+        [followUp],
+        user,
+      );
+
+    return data;
   }
 
   async update(id: number, data: Partial<FollowUp>, user: any) {
@@ -979,58 +1195,69 @@ async findByDate(date: string, user: any) {
   end.setHours(23, 59, 59, 999);
 
   if (this.isProjectManager(user)) {
-  return [];
-}
+    return [];
+  }
 
-if (this.isSolarStore(user)) {
-  const currentUserId = this.getCurrentUserId(user);
+  if (this.isSolarStore(user)) {
+    const currentUserId =
+      this.getCurrentUserId(user);
 
-  return this.followUpRepository
-    .createQueryBuilder('followUp')
-    .leftJoinAndSelect('followUp.lead', 'lead')
-    .where(
-      'followUp.followUpDate BETWEEN :start AND :end',
-      { start, end },
-    )
-    .andWhere(
-      `"lead"."solarStoreId" IN (
-        SELECT "store"."id"
-        FROM "solar_store" "store"
-        WHERE "store"."linkedUserId" = :currentUserId
-          AND "store"."status" = :activeStoreStatus
-          AND "store"."isHidden" = false
-      )`,
-      {
-        currentUserId,
-        activeStoreStatus: 'ACTIVE',
-      },
-    )
-    .orderBy('followUp.followUpDate', 'ASC')
-    .getMany();
-}
-
-if (this.isOwnAssignedOnlyRole(user)) {
-    const currentUserId = this.getCurrentUserId(user);
-
-    return this.followUpRepository
+    const data = await this.followUpRepository
       .createQueryBuilder('followUp')
       .leftJoinAndSelect('followUp.lead', 'lead')
-      .where('followUp.followUpDate BETWEEN :start AND :end', { start, end })
+      .where(
+        'followUp.followUpDate BETWEEN :start AND :end',
+        { start, end },
+      )
+      .andWhere(
+        `"lead"."solarStoreId" IN (
+          SELECT "store"."id"
+          FROM "solar_store" "store"
+          WHERE "store"."linkedUserId" = :currentUserId
+            AND "store"."status" = :activeStoreStatus
+            AND "store"."isHidden" = false
+        )`,
+        {
+          currentUserId,
+          activeStoreStatus: 'ACTIVE',
+        },
+      )
+      .orderBy('followUp.followUpDate', 'ASC')
+      .getMany();
+
+    return this.attachMeetingRatings(data, user);
+  }
+
+  if (this.isOwnAssignedOnlyRole(user)) {
+    const currentUserId =
+      this.getCurrentUserId(user);
+
+    const data = await this.followUpRepository
+      .createQueryBuilder('followUp')
+      .leftJoinAndSelect('followUp.lead', 'lead')
+      .where(
+        'followUp.followUpDate BETWEEN :start AND :end',
+        { start, end },
+      )
       .andWhere(
         '(followUp.assignedTo = :currentUserId OR followUp.createdBy = :currentUserId OR lead.assignedTo = :currentUserId OR lead.createdBy = :currentUserId OR lead.originTelecallerId = :currentUserId)',
         { currentUserId },
       )
       .orderBy('followUp.followUpDate', 'ASC')
       .getMany();
+
+    return this.attachMeetingRatings(data, user);
   }
 
-  return this.followUpRepository.find({
+  const data = await this.followUpRepository.find({
     where: {
       followUpDate: Between(start, end),
     },
     relations: ['lead'],
     order: { followUpDate: 'ASC' },
   });
+
+  return this.attachMeetingRatings(data, user);
 }
 
 }

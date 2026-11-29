@@ -14,6 +14,7 @@ import {
 
 import { WhatsappModule } from '../whatsapp/whatsapp.module';
 import { StaffMember } from '../staff/staff-member.entity';
+import { User } from '../users/user.entity';
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { StaffMember } from '../staff/staff-member.entity';
   Lead,
   SolarStore,
   StaffMember,
+  User,
 ]),
     forwardRef(() => ProjectModule),
     forwardRef(() => WhatsappModule),

@@ -4,6 +4,9 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  IsInt,
+  Min,
+  Max,
 } from 'class-validator';
 import { MeetingStatus, MeetingType } from '../meeting.entity';
 
@@ -40,9 +43,15 @@ export class UpdateMeetingDto {
   @IsEnum(MeetingType)
   meetingType?: MeetingType;
 
-  @IsOptional()
+    @IsOptional()
   @IsEnum(MeetingStatus)
   status?: MeetingStatus;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  meetingRating?: number | null;
 
   @IsOptional()
   @IsString()
