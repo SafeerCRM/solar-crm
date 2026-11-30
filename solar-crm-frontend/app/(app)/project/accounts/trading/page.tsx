@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { uploadPreparedFile } from '@/app/utils/fileUpload';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
@@ -682,6 +682,10 @@ const [paymentReceiptUploading, setPaymentReceiptUploading] =
 const [deliveryDistanceKm, setDeliveryDistanceKm] = useState('');
 const [deliverySaving, setDeliverySaving] = useState(false);
 const [finalInvoiceModalOpen, setFinalInvoiceModalOpen] = useState(false);
+
+const [finalInvoiceGenerating, setFinalInvoiceGenerating] = useState(false);
+
+const finalInvoiceSubmissionLock = useRef(false);
 
 const [finalInvoiceForm, setFinalInvoiceForm] = useState({
   invoiceNumber: '',
@@ -2874,7 +2878,8 @@ setReferralStaffDropdownOpen(false);
 const openFinalInvoiceModal =
   async () => {
     if (
-      !selectedOrder?.order?.id
+      !selectedOrder?.order?.id ||
+      finalInvoiceSubmissionLock.current
     ) {
       return;
     }
@@ -2962,36 +2967,60 @@ const openFinalInvoiceModal =
 const generateDealerFinalInvoice = async () => {
   if (!selectedOrder?.order?.id) return;
 
+  if (finalInvoiceSubmissionLock.current) return;
+
+  const orderId = selectedOrder.order.id;
+
+  finalInvoiceSubmissionLock.current = true;
+  setFinalInvoiceGenerating(true);
+
   try {
-    await axios.post(
-      `${API_BASE_URL}/project/dealer-order/${selectedOrder.order.id}/final-invoice`,
-      {
-        invoiceNumber:
-          finalInvoiceForm.invoiceNumber,
+    try {
+      await axios.post(
+        `${API_BASE_URL}/project/dealer-order/${orderId}/final-invoice`,
+        {
+          invoiceNumber:
+            finalInvoiceForm.invoiceNumber,
 
-        invoiceDiscountAmount:
-          Number(
-            finalInvoiceForm.invoiceDiscountAmount ||
-              0,
-          ),
+          invoiceDiscountAmount:
+            Number(
+              finalInvoiceForm.invoiceDiscountAmount ||
+                0,
+            ),
 
-        invoiceRemarks:
-          finalInvoiceForm.invoiceRemarks,
-      },
-      { headers: headers() },
-    );
+          invoiceRemarks:
+            finalInvoiceForm.invoiceRemarks,
+        },
+        { headers: headers() },
+      );
+    } catch (error: any) {
+      console.error(error);
 
-    alert('Dealer Final Invoice generated successfully');
+      alert(
+        error?.response?.data?.message ||
+          'Failed to confirm invoice generation. Please check the order before retrying.',
+      );
+
+      return;
+    }
+
     setFinalInvoiceModalOpen(false);
 
-    await openOrder(selectedOrder.order.id);
-    fetchOrders();
-  } catch (error: any) {
-    console.error(error);
-    alert(
-      error?.response?.data?.message ||
-        'Failed to generate Dealer Final Invoice',
-    );
+    alert('Dealer Final Invoice generated successfully');
+
+    try {
+      await openOrder(orderId);
+      await fetchOrders();
+    } catch (refreshError) {
+      console.error(refreshError);
+
+      alert(
+        'Invoice generated successfully, but the order could not be refreshed. Please refresh the page.',
+      );
+    }
+  } finally {
+    finalInvoiceSubmissionLock.current = false;
+    setFinalInvoiceGenerating(false);
   }
 };
 
@@ -5650,9 +5679,10 @@ const updateAdminDeliveryTimePart = (newTime: Dayjs | null) => {
     Generate PI
   </button>
 
-  <button
+    <button
     onClick={openFinalInvoiceModal}
-    className="rounded-xl bg-green-600 px-4 py-2 text-sm font-semibold text-white"
+    disabled={finalInvoiceGenerating}
+    className="rounded-xl bg-green-600 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
   >
     Generate Final Invoice
   </button>
@@ -8047,9 +8077,14 @@ const updateAdminDeliveryTimePart = (newTime: Dayjs | null) => {
           </p>
         </div>
 
-        <button
-          onClick={() => setFinalInvoiceModalOpen(false)}
-          className="rounded-full bg-gray-100 px-3 py-1 text-sm font-bold text-gray-600"
+               <button
+          onClick={() => {
+            if (!finalInvoiceSubmissionLock.current) {
+              setFinalInvoiceModalOpen(false);
+            }
+          }}
+          disabled={finalInvoiceGenerating}
+          className="rounded-full bg-gray-100 px-3 py-1 text-sm font-bold text-gray-600 disabled:cursor-not-allowed disabled:opacity-50"
         >
           ✕
         </button>
@@ -8115,18 +8150,32 @@ const updateAdminDeliveryTimePart = (newTime: Dayjs | null) => {
       </div>
 
       <div className="mt-5 flex flex-wrap justify-end gap-3">
-        <button
-          onClick={() => setFinalInvoiceModalOpen(false)}
-          className="rounded-xl bg-gray-200 px-4 py-2 text-sm font-semibold text-gray-700"
+                <button
+          onClick={() => {
+            if (!finalInvoiceSubmissionLock.current) {
+              setFinalInvoiceModalOpen(false);
+            }
+          }}
+          disabled={finalInvoiceGenerating}
+          className="rounded-xl bg-gray-200 px-4 py-2 text-sm font-semibold text-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
         >
           Cancel
         </button>
 
         <button
           onClick={generateDealerFinalInvoice}
-          className="rounded-xl bg-green-600 px-4 py-2 text-sm font-semibold text-white"
+          disabled={finalInvoiceGenerating}
+          aria-busy={finalInvoiceGenerating}
+          className="inline-flex items-center justify-center gap-2 rounded-xl bg-green-600 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
         >
-          Generate Final Invoice
+          {finalInvoiceGenerating ? (
+            <>
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
+              Generating Invoice...
+            </>
+          ) : (
+            'Generate Final Invoice'
+          )}
         </button>
       </div>
     </div>
