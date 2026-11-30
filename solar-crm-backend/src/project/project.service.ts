@@ -1301,10 +1301,6 @@ private async reserveBillingInvoiceNumber(
             manager,
           );
 
-        const isReusedHiddenSequence =
-          currentSequence <
-          normalNextSequence;
-
         const suggested =
           this
             .formatBillingInvoiceNumber(
@@ -1412,12 +1408,11 @@ private async reserveBillingInvoiceNumber(
         }
 
                 /*
-         * Genuine hidden-number reuse must not advance
-         * the normal sequence.
+         * Advance the normal counter only according to
+         * the invoice number actually reserved.
          *
-         * A manual override to a higher number belonging
-         * to this billing entity and financial year must
-         * advance the counter beyond that number.
+         * Lower manual overrides and hidden-number
+         * reuse must not consume the normal sequence.
          */
         const invoiceNumberPrefix =
           suggested.substring(
@@ -1425,31 +1420,35 @@ private async reserveBillingInvoiceNumber(
             suggested.lastIndexOf('/') + 1,
           );
 
-        const overrideSequenceText =
-          overridden &&
-          finalInvoiceNumber.startsWith(invoiceNumberPrefix)
-            ? finalInvoiceNumber.substring(invoiceNumberPrefix.length)
+        const actualInvoiceNumber =
+          String(
+            finalInvoiceNumber || '',
+          ).trim();
+
+        const actualSequenceText =
+          actualInvoiceNumber
+            .toLowerCase()
+            .startsWith(
+              invoiceNumberPrefix.toLowerCase(),
+            )
+            ? actualInvoiceNumber.substring(
+                invoiceNumberPrefix.length,
+              )
             : '';
 
-        const overrideSequence =
-          /^\d+$/.test(overrideSequenceText)
-            ? Number(overrideSequenceText)
+        const actualSequence =
+          /^\d+$/.test(actualSequenceText)
+            ? Number(actualSequenceText)
             : null;
 
-        const validHigherOverride =
-          overridden &&
-          overrideSequence !== null &&
-          Number.isSafeInteger(overrideSequence) &&
-          overrideSequence >= normalNextSequence;
-
-        if (!isReusedHiddenSequence || validHigherOverride) {
+        if (
+          actualSequence !== null &&
+          Number.isSafeInteger(actualSequence) &&
+          Number.isSafeInteger(actualSequence + 1) &&
+          actualSequence >= normalNextSequence
+        ) {
           company.nextInvoiceNumber =
-            validHigherOverride
-              ? Math.max(
-                  normalNextSequence + 1,
-                  overrideSequence! + 1,
-                )
-              : normalNextSequence + 1;
+            actualSequence + 1;
 
           await manager
             .getRepository(ProjectVendorCompany)
@@ -38895,37 +38894,48 @@ const savedInvoice:
          * billing entity and financial year advances
          * the normal counter beyond that number.
          */
+                /*
+         * Advance the normal counter only according to
+         * the invoice number actually saved.
+         *
+         * Lower manual overrides and hidden-number
+         * reuse must not consume the normal sequence.
+         */
         const invoiceNumberPrefix =
           suggestedInvoiceNumber.substring(
             0,
             suggestedInvoiceNumber.lastIndexOf('/') + 1,
           );
 
-        const overrideSequenceText =
-          invoiceNumberOverridden &&
-          invoiceNumber.startsWith(invoiceNumberPrefix)
-            ? invoiceNumber.substring(invoiceNumberPrefix.length)
+        const actualInvoiceNumber =
+          String(
+            savedInvoice.invoiceNumber || '',
+          ).trim();
+
+        const actualSequenceText =
+          actualInvoiceNumber
+            .toLowerCase()
+            .startsWith(
+              invoiceNumberPrefix.toLowerCase(),
+            )
+            ? actualInvoiceNumber.substring(
+                invoiceNumberPrefix.length,
+              )
             : '';
 
-        const overrideSequence =
-          /^\d+$/.test(overrideSequenceText)
-            ? Number(overrideSequenceText)
+        const actualSequence =
+          /^\d+$/.test(actualSequenceText)
+            ? Number(actualSequenceText)
             : null;
 
-        const validHigherOverride =
-          invoiceNumberOverridden &&
-          overrideSequence !== null &&
-          Number.isSafeInteger(overrideSequence) &&
-          overrideSequence >= normalNextSequence;
-
-        if (!isReusedHiddenSequence || validHigherOverride) {
+        if (
+          actualSequence !== null &&
+          Number.isSafeInteger(actualSequence) &&
+          Number.isSafeInteger(actualSequence + 1) &&
+          actualSequence >= normalNextSequence
+        ) {
           lockedSeller.nextInvoiceNumber =
-            validHigherOverride
-              ? Math.max(
-                  normalNextSequence + 1,
-                  overrideSequence! + 1,
-                )
-              : normalNextSequence + 1;
+            actualSequence + 1;
 
           await manager
             .getRepository(ProjectVendorCompany)
@@ -57913,7 +57923,7 @@ await this.projectProformaInvoiceRepository.save(pi);
   });
 
 if (savedInvoiceForOrder) {
-  const manualInvoiceNumber = String(body?.invoiceNumber || '').trim();
+
   const invoiceRemarks = String(body?.invoiceRemarks || '').trim();
   const invoiceDiscountAmount = Math.max(
     Number(body?.invoiceDiscountAmount || 0),
@@ -57949,13 +57959,6 @@ if (savedInvoiceForOrder) {
     0,
   );
 
-  if (
-  manualInvoiceNumber
-) {
-  savedInvoiceForOrder
-    .invoiceNumber =
-    manualInvoiceNumber;
-}
 
   savedInvoiceForOrder.remarks = [
     savedInvoiceForOrder.remarks || '',
