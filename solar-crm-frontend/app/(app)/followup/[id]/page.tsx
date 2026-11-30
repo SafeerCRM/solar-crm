@@ -30,13 +30,27 @@ type FollowUp = {
   followUpDate: string;
   status: 'PENDING' | 'COMPLETED' | 'MISSED';
   note?: string;
-  remarks?: string;
+    remarks?: string;
+
+  meeting?: {
+    id: number;
+    meetingGroupId?: number | null;
+    meetingRating?: number | null;
+    meetingRatedBy?: number | null;
+    meetingRatedAt?: string | null;
+    assignedTo?: number | null;
+    createdBy?: number | null;
+    solarStoreId?: number | null;
+  } | null;
 
   lead?: {
     id: number;
     name: string;
     phone: string;
     city?: string;
+    leadRating?: number | null;
+    leadRatedBy?: number | null;
+    leadRatedAt?: string | null;
   } | null;
 };
 
@@ -52,8 +66,126 @@ export default function FollowupDetailPage() {
   const [status, setStatus] = useState<'PENDING' | 'COMPLETED' | 'MISSED'>(
     'PENDING'
   );
-  const [message, setMessage] = useState('');
+   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
+
+  const [savingLeadRating, setSavingLeadRating] =
+    useState(false);
+
+      const [savingMeetingRating, setSavingMeetingRating] =
+    useState(false);
+
+  const [meetingRatingMessage, setMeetingRatingMessage] =
+    useState('');
+
+  const [meetingRatingError, setMeetingRatingError] =
+    useState('');
+
+  const [currentUserId, setCurrentUserId] =
+    useState<number | null>(null);
+
+  const [ratingMessage, setRatingMessage] =
+    useState('');
+
+  const [userRoles, setUserRoles] =
+    useState<string[]>([]);
+
+  useEffect(() => {
+    try {
+      const storedUser = localStorage.getItem('user');
+
+      if (storedUser) {
+               const parsedUser = JSON.parse(storedUser);
+
+        setCurrentUserId(
+          Number(parsedUser?.id ?? parsedUser?.sub) || null,
+        );
+
+        setUserRoles(
+          Array.isArray(parsedUser.roles)
+            ? parsedUser.roles
+            : [],
+        );
+      }
+        } catch {
+      setUserRoles([]);
+      setCurrentUserId(null);
+    }
+  }, []);
+
+  const canManageLeadRating = userRoles.some((role) =>
+    [
+      'OWNER',
+      'LEAD_MANAGER',
+      'MARKETING_HEAD',
+      'TELECALLING_MANAGER',
+      'TELECALLER',
+      'LEAD_EXECUTIVE',
+      'MEETING_MANAGER',
+      'PROJECT_EXECUTIVE',
+      'PROJECT_MANAGER',
+      'TELECALLING_ASSISTANT',
+      'SOLAR_STORE',
+    ].includes(role),
+  );
+
+  const ratingSource = String(
+    followup?.sourceModule || '',
+  ).trim().toUpperCase();
+
+  const isLeadFollowup =
+    ratingSource === 'LEAD' ||
+    (
+      (ratingSource === 'FOLLOWUP' || ratingSource === '') &&
+      !followup?.meetingId &&
+      !followup?.contactId &&
+      !followup?.tradingMeetingId
+    );
+
+  const showLeadRating =
+    isLeadFollowup && Boolean(followup?.lead?.id);
+
+      const showMeetingRating =
+    ratingSource === 'MEETING' &&
+    Boolean(followup?.meeting?.id);
+
+  const canManageMeetingRating = (() => {
+    const meeting = followup?.meeting;
+
+    if (!meeting || !currentUserId) {
+      return false;
+    }
+
+    if (userRoles.includes('SOLAR_STORE')) {
+      return (
+        Number(meeting.solarStoreId) > 0 &&
+        Number(meeting.createdBy) === currentUserId
+      );
+    }
+
+    if (userRoles.includes('OWNER')) {
+      return true;
+    }
+
+    if (userRoles.includes('SOLAR_FRANCHISE')) {
+      return (
+        Number(meeting.createdBy) === currentUserId ||
+        Number(meeting.assignedTo) === currentUserId
+      );
+    }
+
+    if (userRoles.includes('MEETING_ASSISTANT')) {
+      return true;
+    }
+
+    if (userRoles.includes('MEETING_MANAGER')) {
+      return (
+        Number(meeting.assignedTo) === currentUserId
+      );
+    }
+
+    return false;
+  })();
 
   useEffect(() => {
     if (id) fetchFollowup();
@@ -81,7 +213,153 @@ export default function FollowupDetailPage() {
     }
   };
 
-  const handleSave = async () => {
+    const updateLeadRating = async (
+    leadRating: number | null,
+  ) => {
+    const leadId = followup?.lead?.id;
+
+    if (
+      !leadId ||
+      !showLeadRating ||
+      !canManageLeadRating ||
+      savingLeadRating
+    ) {
+      return;
+    }
+
+    try {
+      setSavingLeadRating(true);
+      setRatingMessage('');
+
+      const res = await axios.patch(
+        `${backendUrl}/leads/${leadId}`,
+        { leadRating },
+        { headers: getAuthHeaders() },
+      );
+
+      const updatedLead = res.data;
+
+      setFollowup((previous) => {
+        if (
+          !previous?.lead ||
+          previous.lead.id !== leadId
+        ) {
+          return previous;
+        }
+
+        return {
+          ...previous,
+          lead: {
+            ...previous.lead,
+            leadRating: updatedLead.leadRating,
+            leadRatedBy: updatedLead.leadRatedBy,
+            leadRatedAt: updatedLead.leadRatedAt,
+          },
+        };
+      });
+
+      setRatingMessage(
+        'Lead rating updated successfully',
+      );
+    } catch (error: any) {
+      console.error(error);
+
+      setRatingMessage(
+        error?.response?.data?.message ||
+          'Failed to update lead rating',
+      );
+    } finally {
+      setSavingLeadRating(false);
+    }
+  };
+
+    const updateMeetingRating = async (
+    meetingRating: number | null,
+  ) => {
+    const meeting = followup?.meeting;
+
+    if (
+      !meeting?.id ||
+      !showMeetingRating ||
+      !canManageMeetingRating ||
+      savingMeetingRating ||
+      loading
+    ) {
+      return;
+    }
+
+    if (
+      (meeting.meetingRating ?? null) === meetingRating
+    ) {
+      return;
+    }
+
+    try {
+      setSavingMeetingRating(true);
+      setMeetingRatingMessage('');
+      setMeetingRatingError('');
+
+      const res = await axios.patch(
+        `${backendUrl}/meetings/${meeting.id}`,
+        { meetingRating },
+        { headers: getAuthHeaders() },
+      );
+
+      const updatedMeeting = res.data;
+
+      setFollowup((previous) => {
+        if (
+          !previous?.meeting ||
+          Number(previous.meeting.id) !==
+            Number(meeting.id)
+        ) {
+          return previous;
+        }
+
+        return {
+          ...previous,
+          meeting: {
+            ...previous.meeting,
+
+            meetingRating:
+              updatedMeeting.meetingRating ?? null,
+
+            meetingRatedBy:
+              updatedMeeting.meetingRatedBy ?? null,
+
+            meetingRatedAt:
+              updatedMeeting.meetingRatedAt ?? null,
+          },
+        };
+      });
+
+      setMeetingRatingMessage(
+        meetingRating === null
+          ? 'Meeting rating removed successfully'
+          : 'Meeting rating updated successfully',
+      );
+    } catch (error: any) {
+      console.error(error);
+
+      const errorMessage =
+        error?.response?.data?.message;
+
+      setMeetingRatingError(
+        Array.isArray(errorMessage)
+          ? errorMessage.join(', ')
+          : errorMessage ||
+            'Failed to update meeting rating',
+      );
+    } finally {
+      setSavingMeetingRating(false);
+    }
+  };
+
+    const handleSave = async () => {
+    if (savingMeetingRating || loading) {
+      return;
+    }
+
     try {
       setLoading(true);
       setMessage('');
@@ -98,8 +376,8 @@ export default function FollowupDetailPage() {
         { headers: getAuthHeaders() }
       );
 
-      setMessage('Followup updated successfully');
-      fetchFollowup();
+            setMessage('Followup updated successfully');
+      await fetchFollowup();
     } catch (error: any) {
       setMessage(error?.response?.data?.message || 'Update failed');
     } finally {
@@ -107,18 +385,25 @@ export default function FollowupDetailPage() {
     }
   };
 
-  const handleComplete = async () => {
+    const handleComplete = async () => {
+    if (savingMeetingRating || loading) {
+      return;
+    }
+
     try {
+      setLoading(true);
       await axios.patch(
         `${backendUrl}/followup/${id}/complete`,
         {},
         { headers: getAuthHeaders() }
       );
 
-      setMessage('Marked completed');
-      fetchFollowup();
+            setMessage('Marked completed');
+      await fetchFollowup();
     } catch (error: any) {
       setMessage('Complete failed');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -289,13 +574,146 @@ const sourcePath = getSourcePath();
     'COMPLETED' && (
     <button
       type="button"
-      onClick={handleComplete}
-      className="rounded bg-blue-600 px-4 py-2 text-white"
+            onClick={handleComplete}
+      disabled={savingMeetingRating || loading}
+      className="rounded bg-blue-600 px-4 py-2 text-white disabled:opacity-50"
     >
       Complete
     </button>
   )}
 </div>
+
+                {showLeadRating && followup.lead && (
+          <div className="mt-4 rounded-xl border border-gray-300 bg-gray-50 p-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-sm font-semibold text-gray-800">
+                Lead Rating:
+              </span>
+
+              {canManageLeadRating ? (
+                <select
+                  aria-label="Lead Rating"
+                  value={followup.lead.leadRating ?? ''}
+                  disabled={savingLeadRating}
+                  onChange={(e) =>
+                    updateLeadRating(
+                      e.target.value === ''
+                        ? null
+                        : Number(e.target.value),
+                    )
+                  }
+                  className="rounded-lg border border-gray-400 bg-white px-3 py-2 text-sm font-semibold text-gray-800 disabled:opacity-50"
+                >
+                  <option value="">Not Rated</option>
+
+                  {Array.from(
+                    { length: 10 },
+                    (_, i) => i + 1,
+                  ).map((rating) => (
+                    <option key={rating} value={rating}>
+                      {rating}/10
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-800">
+                  {followup.lead.leadRating != null
+                    ? `${followup.lead.leadRating}/10`
+                    : 'Not Rated'}
+                </span>
+              )}
+
+              {savingLeadRating && (
+                <span className="text-xs text-gray-500">
+                  Saving...
+                </span>
+              )}
+            </div>
+
+            {ratingMessage && (
+              <p className="mt-2 text-sm text-blue-600">
+                {ratingMessage}
+              </p>
+            )}
+          </div>
+        )}
+
+                {showMeetingRating && followup.meeting && (
+          <div className="mt-4 rounded-xl border border-gray-300 bg-gray-50 p-4">
+
+            <div className="flex flex-wrap items-center gap-3">
+
+              <span className="text-sm font-semibold text-gray-800">
+                Meeting Rating:
+              </span>
+
+              {canManageMeetingRating ? (
+                <select
+                  aria-label="Meeting Rating"
+                  value={followup.meeting.meetingRating ?? ''}
+                  disabled={savingMeetingRating || loading}
+                  onChange={(e) =>
+                    updateMeetingRating(
+                      e.target.value === ''
+                        ? null
+                        : Number(e.target.value),
+                    )
+                  }
+                  className="rounded-lg border border-gray-400 bg-white px-3 py-2 text-sm font-semibold text-gray-800 disabled:opacity-50"
+                >
+                  <option value="">Not Rated</option>
+
+                  {Array.from(
+                    { length: 10 },
+                    (_, i) => i + 1,
+                  ).map((rating) => (
+                    <option
+                      key={rating}
+                      value={rating}
+                    >
+                      {rating}/10
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-800">
+                  {followup.meeting.meetingRating != null
+                    ? `${followup.meeting.meetingRating}/10`
+                    : 'Not Rated'}
+                </span>
+              )}
+
+              {savingMeetingRating && (
+                <span className="text-xs text-gray-500">
+                  Saving...
+                </span>
+              )}
+
+            </div>
+
+            {followup.meeting.meetingRatedAt && (
+              <p className="mt-2 text-xs text-gray-500">
+                Last Rated At:{' '}
+                {dayjs(
+                  followup.meeting.meetingRatedAt,
+                ).format('DD MMM YYYY, hh:mm A')}
+              </p>
+            )}
+
+            {meetingRatingMessage && (
+              <p className="mt-2 text-sm text-green-700">
+                {meetingRatingMessage}
+              </p>
+            )}
+
+            {meetingRatingError && (
+              <p className="mt-2 text-sm text-red-600">
+                {meetingRatingError}
+              </p>
+            )}
+
+          </div>
+        )}
 
         <div className="mt-4 space-y-4">
           <select
@@ -347,9 +765,9 @@ const sourcePath = getSourcePath();
           />
 
           <button
-            onClick={handleSave}
-            disabled={loading}
-            className="rounded bg-black px-4 py-2 text-white"
+                        onClick={handleSave}
+            disabled={loading || savingMeetingRating}
+            className="rounded bg-black px-4 py-2 text-white disabled:opacity-50"
           >
             {loading ? 'Saving...' : 'Save'}
           </button>

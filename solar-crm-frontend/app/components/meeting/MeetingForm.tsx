@@ -35,6 +35,7 @@ export default function MeetingForm() {
     meetingType: 'SITE_VISIT',
     meetingCategory: 'COMPANY_MEETING',
     status: 'SCHEDULED',
+    meetingRating: '',
     notes: '',
     gpsLatitude: '',
     gpsLongitude: '',
@@ -389,9 +390,15 @@ if (form.meetingCategory === 'SOLARMITER') {
         assignedToName: selectedAssignedUser
           ? `${selectedAssignedUser.name} (${selectedAssignedUser.id})`
           : undefined,
-        meetingType: form.meetingType,
+                meetingType: form.meetingType,
         meetingCategory: form.meetingCategory,
         status: form.status,
+
+        meetingRating:
+          form.meetingRating === ''
+            ? null
+            : Number(form.meetingRating),
+
         notes: form.notes || undefined,
         gpsLatitude: form.gpsLatitude ? Number(form.gpsLatitude) : undefined,
         gpsLongitude: form.gpsLongitude ? Number(form.gpsLongitude) : undefined,
@@ -604,6 +611,33 @@ solarMiterBankProofUrl,
     <option value="SOLARMITER">SOLARMITER</option>
   )}
 </select>
+        </div>
+
+                <div>
+          <label className="mb-1 block text-sm font-medium">
+            Meeting Rating
+          </label>
+
+          <select
+            name="meetingRating"
+            value={form.meetingRating}
+            onChange={handleChange}
+            className="w-full rounded border border-gray-400 bg-white p-2"
+          >
+            <option value="">Not Rated</option>
+
+            {Array.from(
+              { length: 10 },
+              (_, i) => i + 1,
+            ).map((rating) => (
+              <option
+                key={rating}
+                value={rating}
+              >
+                {rating}/10
+              </option>
+            ))}
+          </select>
         </div>
 
         <div>

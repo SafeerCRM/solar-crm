@@ -26,7 +26,12 @@ type Meeting = {
   assignedToName?: string | null;
   meetingType: string;
   meetingCategory?: string | null;
-  status: string;
+    status: string;
+  meetingRating?: number | null;
+  meetingRatedBy?: number | null;
+  meetingRatedByName?: string | null;
+  meetingRatedAt?: string | null;
+  solarStoreId?: number | null;
   notes?: string | null;
   reason?: string | null;
   outcome?: string | null;
@@ -123,6 +128,17 @@ export default function MeetingDetailPage() {
   const [loading, setLoading] = useState(true);
   const [savingDetails, setSavingDetails] = useState(false);
   const [savingAction, setSavingAction] = useState(false);
+    const [savingMeetingRating, setSavingMeetingRating] =
+    useState(false);
+
+  const [ratingMessage, setRatingMessage] =
+    useState('');
+
+  const [ratingError, setRatingError] =
+    useState('');
+
+  const [currentUserId, setCurrentUserId] =
+    useState<number | null>(null);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
@@ -306,6 +322,42 @@ const fetchReviewRemarks = async () => {
   }
 };
 
+const canManageMeetingRating = (() => {
+  if (!latestMeeting || !currentUserId) {
+    return false;
+  }
+
+  if (currentUserRoles.includes('SOLAR_STORE')) {
+    return (
+      Number(latestMeeting.solarStoreId) > 0 &&
+      Number(latestMeeting.createdBy) === currentUserId
+    );
+  }
+
+  if (currentUserRoles.includes('OWNER')) {
+    return true;
+  }
+
+  if (currentUserRoles.includes('SOLAR_FRANCHISE')) {
+    return (
+      Number(latestMeeting.createdBy) === currentUserId ||
+      Number(latestMeeting.assignedTo) === currentUserId
+    );
+  }
+
+  if (currentUserRoles.includes('MEETING_ASSISTANT')) {
+    return true;
+  }
+
+  if (currentUserRoles.includes('MEETING_MANAGER')) {
+    return (
+      Number(latestMeeting.assignedTo) === currentUserId
+    );
+  }
+
+  return false;
+})();
+
 const canReassignMeeting =
   currentUserRoles.includes('OWNER') ||
   currentUserRoles.includes('MARKETING_HEAD');
@@ -369,8 +421,17 @@ const fetchMeetingManagers = async () => {
 
   if (storedUser) {
     try {
-      const parsed = JSON.parse(storedUser);
-      setCurrentUserRoles(Array.isArray(parsed?.roles) ? parsed.roles : []);
+            const parsed = JSON.parse(storedUser);
+
+      setCurrentUserId(
+        Number(parsed?.id ?? parsed?.sub) || null,
+      );
+
+      setCurrentUserRoles(
+        Array.isArray(parsed?.roles)
+          ? parsed.roles
+          : [],
+      );
     } catch {}
   }
 
@@ -628,6 +689,123 @@ const submitReviewRemark = async () => {
     );
   } finally {
     setReviewRemarkSaving(false);
+  }
+};
+
+const updateMeetingRating = async (
+  meetingRating: number | null,
+) => {
+  if (
+    !latestMeeting ||
+    !canManageMeetingRating ||
+    savingMeetingRating ||
+    savingDetails ||
+    savingAction ||
+    reassigning ||
+    convertingProject
+  ) {
+    return;
+  }
+
+  if (
+    (latestMeeting.meetingRating ?? null) ===
+    meetingRating
+  ) {
+    return;
+  }
+
+  try {
+    setSavingMeetingRating(true);
+    setRatingMessage('');
+    setRatingError('');
+
+    const targetMeetingId = latestMeeting.id;
+
+    const res = await axios.patch<Meeting>(
+      `${backendUrl}/meetings/${targetMeetingId}`,
+      { meetingRating },
+      {
+        headers: getAuthHeaders(),
+      },
+    );
+
+    const storedUser = localStorage.getItem('user');
+
+    let ratedByName = '';
+
+    if (storedUser) {
+      try {
+        const parsed = JSON.parse(storedUser);
+
+        ratedByName =
+          parsed?.name || parsed?.email || '';
+      } catch {}
+    }
+
+    const ratingFields = {
+      meetingRating:
+        res.data.meetingRating ?? null,
+
+      meetingRatedBy:
+        res.data.meetingRatedBy ?? null,
+
+      meetingRatedAt:
+        res.data.meetingRatedAt ?? null,
+
+      meetingRatedByName:
+        res.data.meetingRatedByName ||
+        (
+          Number(res.data.meetingRatedBy) ===
+          currentUserId
+            ? ratedByName
+            : ''
+        ) ||
+        (
+          res.data.meetingRatedBy
+            ? `User #${res.data.meetingRatedBy}`
+            : null
+        ),
+    };
+
+    setLatestMeeting((prev) =>
+      prev && prev.id === targetMeetingId
+        ? {
+            ...prev,
+            ...ratingFields,
+          }
+        : prev,
+    );
+
+    setHistory((prev) =>
+      prev.map((item) =>
+        item.id === targetMeetingId
+          ? {
+              ...item,
+              ...ratingFields,
+            }
+          : item,
+      ),
+    );
+
+    setRatingMessage(
+      meetingRating === null
+        ? 'Meeting rating removed successfully'
+        : 'Meeting rating updated successfully',
+    );
+  } catch (err: any) {
+    console.error(err);
+
+    const errorMessage =
+      err?.response?.data?.message;
+
+    setRatingError(
+      Array.isArray(errorMessage)
+        ? errorMessage.join(', ')
+        : errorMessage ||
+          'Failed to update meeting rating',
+    );
+  } finally {
+    setSavingMeetingRating(false);
   }
 };
 
@@ -1142,6 +1320,105 @@ fetchReviewRemarks();
               Created By: {latestMeeting.createdByName || latestMeeting.createdBy || '-'}
             </p>
           </div>
+        </div>
+
+                <div className="mb-5 rounded-xl border border-gray-300 bg-gray-50 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-semibold text-gray-900">
+                Meeting Rating
+              </h3>
+
+              <p className="mt-1 text-xs text-gray-500">
+                Meeting quality rating from 1 to 10
+              </p>
+            </div>
+
+            {canManageMeetingRating ? (
+              <select
+                aria-label="Meeting Rating"
+                value={latestMeeting.meetingRating ?? ''}
+                disabled={
+                  savingMeetingRating ||
+                  savingDetails ||
+                  savingAction ||
+                  reassigning ||
+                  convertingProject
+                }
+                onChange={(e) =>
+                  updateMeetingRating(
+                    e.target.value === ''
+                      ? null
+                      : Number(e.target.value),
+                  )
+                }
+                className="min-w-[130px] rounded-lg border border-gray-400 bg-white px-3 py-2 text-sm font-semibold text-gray-800 disabled:opacity-50"
+              >
+                <option value="">Not Rated</option>
+
+                {Array.from(
+                  { length: 10 },
+                  (_, i) => i + 1,
+                ).map((rating) => (
+                  <option
+                    key={rating}
+                    value={rating}
+                  >
+                    {rating}/10
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-800">
+                {latestMeeting.meetingRating != null
+                  ? `${latestMeeting.meetingRating}/10`
+                  : 'Not Rated'}
+              </span>
+            )}
+          </div>
+
+          <div className="mt-3 grid gap-2 text-sm text-gray-600 md:grid-cols-2">
+            <p>
+              Last Rated By:{' '}
+              <strong className="text-gray-800">
+                {latestMeeting.meetingRatedByName ||
+                  (
+                    latestMeeting.meetingRatedBy
+                      ? `User #${latestMeeting.meetingRatedBy}`
+                      : '-'
+                  )}
+              </strong>
+            </p>
+
+            <p>
+              Last Rated At:{' '}
+              <strong className="text-gray-800">
+                {latestMeeting.meetingRatedAt
+                  ? dayjs(
+                      latestMeeting.meetingRatedAt,
+                    ).format('DD MMM YYYY, hh:mm A')
+                  : '-'}
+              </strong>
+            </p>
+          </div>
+
+          {savingMeetingRating && (
+            <p className="mt-2 text-xs text-gray-500">
+              Saving rating...
+            </p>
+          )}
+
+          {ratingMessage && (
+            <p className="mt-2 text-sm text-green-700">
+              {ratingMessage}
+            </p>
+          )}
+
+          {ratingError && (
+            <p className="mt-2 text-sm text-red-600">
+              {ratingError}
+            </p>
+          )}
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">

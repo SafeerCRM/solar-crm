@@ -75,6 +75,7 @@ export default function TelecallingContactDetailPage() {
  const [leadManagers, setLeadManagers] = useState<User[]>([]);
 const [selectedLeadManagerId, setSelectedLeadManagerId] = useState('');
 const [leadRating, setLeadRating] = useState('');
+const [meetingRating, setMeetingRating] = useState('');
 const [leadPotential, setLeadPotential] = useState('50'); // default MEDIUM
  const [assigningAssistant, setAssigningAssistant] = useState(false);
 
@@ -248,6 +249,7 @@ const fetchLeadManagers = async () => {
 
       setData(res.data);
 setSelectedMeetingManagerId('');
+setMeetingRating('');
 setSelectedLeadManagerId('');
 setLeadRating('');
 
@@ -904,6 +906,35 @@ if (!leadConvertNote.trim()) {
       ))}
     </select>
 
+        <div>
+      <label
+        htmlFor="conversionMeetingRating"
+        className="mb-1 block text-sm font-medium text-gray-700"
+      >
+        Meeting Rating
+      </label>
+
+      <select
+        id="conversionMeetingRating"
+        value={meetingRating}
+        onChange={(e) =>
+          setMeetingRating(e.target.value)
+        }
+        className="w-full rounded border border-gray-400 bg-white p-2"
+      >
+        <option value="">Not Rated</option>
+
+        {Array.from(
+          { length: 10 },
+          (_, i) => i + 1,
+        ).map((rating) => (
+          <option key={rating} value={rating}>
+            {rating}/10
+          </option>
+        ))}
+      </select>
+    </div>
+
     <textarea
   value={meetingConvertNote}
   onChange={(e) => setMeetingConvertNote(e.target.value)}
@@ -945,13 +976,15 @@ if (!meetingConvertNote.trim()) {
   return;
 }
             try {
-              await axios.post(
+                            await axios.post(
                 `${backendUrl}/telecalling/contacts/${id}/convert-to-meeting`,
                 {
-                 meetingManagerId: Number(selectedMeetingManagerId),
-                 note: meetingConvertNote.trim(),
+                  meetingManagerId: Number(selectedMeetingManagerId),
+                  note: meetingConvertNote.trim(),
+                  meetingRating: meetingRating
+                    ? Number(meetingRating)
+                    : null,
                 },
-
                 { headers: getAuthHeaders() }
               );
 
@@ -959,6 +992,7 @@ if (!meetingConvertNote.trim()) {
               setMeetingSlider(0);
               setPendingMeetingSave(false);
               setMeetingConvertNote('');
+              setMeetingRating('');
               fetchHistory();
             } catch (err: any) {
               setMessage('Failed to convert to meeting');

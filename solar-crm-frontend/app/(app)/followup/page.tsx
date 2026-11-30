@@ -35,14 +35,29 @@ type FollowUp = {
     sourceModule?: string;
   sourceStage?: string;
   followUpType?: string;
-  createdByName?: string;
-    lead?: {
+    createdByName?: string;
+
+  meeting?: {
+    id: number;
+    meetingGroupId?: number | null;
+    meetingRating?: number | null;
+    meetingRatedBy?: number | null;
+    meetingRatedAt?: string | null;
+    assignedTo?: number | null;
+    createdBy?: number | null;
+    solarStoreId?: number | null;
+  };
+
+  lead?: {
     id: number;
     name: string;
     phone: string;
     city?: string;
     zone?: string;
     potential?: string;
+    leadRating?: number | null;
+    leadRatedBy?: number | null;
+    leadRatedAt?: string | null;
     assignedTo?: number;
     createdByName?: string;
   };
@@ -78,7 +93,12 @@ const followupLimit = 50;
 
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
-  const [convertingId, setConvertingId] = useState<number | null>(null);
+    const [convertingId, setConvertingId] = useState<number | null>(null);
+
+  const [savingLeadRating, setSavingLeadRating] =
+    useState<number | null>(null);
+      const [savingMeetingRating, setSavingMeetingRating] =
+    useState<number | null>(null);
   const [selectedDate, setSelectedDate] = useState<Dayjs | null>(null);
 const [selectedFollowups, setSelectedFollowups] = useState<FollowUp[]>([]);
 const [nameFilter, setNameFilter] = useState('');
@@ -99,6 +119,62 @@ const [staffFilterId, setStaffFilterId] =
   useState('');
 
   const userRoles = user?.roles || [];
+
+    const canManageMeetingRating = (
+    meeting: NonNullable<FollowUp['meeting']>,
+  ) => {
+    const currentUserId = Number(user?.id);
+
+    if (!currentUserId) {
+      return false;
+    }
+
+    if (userRoles.includes('SOLAR_STORE')) {
+      return (
+        Number(meeting.solarStoreId) > 0 &&
+        Number(meeting.createdBy) === currentUserId
+      );
+    }
+
+    if (userRoles.includes('OWNER')) {
+      return true;
+    }
+
+    if (userRoles.includes('SOLAR_FRANCHISE')) {
+      return (
+        Number(meeting.createdBy) === currentUserId ||
+        Number(meeting.assignedTo) === currentUserId
+      );
+    }
+
+    if (userRoles.includes('MEETING_ASSISTANT')) {
+      return true;
+    }
+
+    if (userRoles.includes('MEETING_MANAGER')) {
+      return (
+        Number(meeting.assignedTo) === currentUserId
+      );
+    }
+
+    return false;
+  };
+
+    const canManageLeadRating = userRoles.some((role) =>
+    [
+      'OWNER',
+      'LEAD_MANAGER',
+      'MARKETING_HEAD',
+      'TELECALLING_MANAGER',
+      'TELECALLER',
+      'LEAD_EXECUTIVE',
+      'MEETING_MANAGER',
+      'PROJECT_EXECUTIVE',
+      'PROJECT_MANAGER',
+      'TELECALLING_ASSISTANT',
+      'SOLAR_STORE',
+    ].includes(role),
+  );
 
   const canCreateFollowup =
     userRoles.includes('OWNER') ||
@@ -417,6 +493,162 @@ fetchFollowups(1);
     }
   };
 
+    const updateLeadRating = async (
+    leadId: number,
+    leadRating: number | null,
+  ) => {
+    if (
+      !leadId ||
+      !canManageLeadRating ||
+      savingLeadRating !== null
+    ) {
+      return;
+    }
+
+    try {
+      setSavingLeadRating(leadId);
+      setMessage('');
+
+      const res = await axios.patch(
+        `${backendUrl}/leads/${leadId}`,
+        { leadRating },
+        { headers: getAuthHeaders() },
+      );
+
+      const updatedLead = res.data;
+
+      const updateFollowupRatings = (
+        items: FollowUp[],
+      ): FollowUp[] =>
+        items.map((item) => {
+          if (
+            !item.lead ||
+            Number(item.lead.id) !== Number(leadId)
+          ) {
+            return item;
+          }
+
+          return {
+            ...item,
+            lead: {
+              ...item.lead,
+              leadRating: updatedLead.leadRating,
+              leadRatedBy: updatedLead.leadRatedBy,
+              leadRatedAt: updatedLead.leadRatedAt,
+            },
+          };
+        });
+
+      setAllFollowups(updateFollowupRatings);
+      setOverdueFollowups(updateFollowupRatings);
+      setSelectedFollowups(updateFollowupRatings);
+
+      setMessage('Lead rating updated successfully');
+    } catch (error: any) {
+      console.error(error);
+
+      setMessage(
+        error?.response?.data?.message ||
+          'Failed to update lead rating',
+      );
+    } finally {
+      setSavingLeadRating(null);
+    }
+  };
+
+    const updateMeetingRating = async (
+    meeting: NonNullable<FollowUp['meeting']>,
+    meetingRating: number | null,
+  ) => {
+    if (
+      !meeting.id ||
+      !canManageMeetingRating(meeting) ||
+      savingMeetingRating !== null
+    ) {
+      return;
+    }
+
+    if (
+      (meeting.meetingRating ?? null) === meetingRating
+    ) {
+      return;
+    }
+
+    try {
+      setSavingMeetingRating(meeting.id);
+      setMessage('');
+
+      const res = await axios.patch(
+        `${backendUrl}/meetings/${meeting.id}`,
+        { meetingRating },
+        { headers: getAuthHeaders() },
+      );
+
+      const updatedMeeting = res.data;
+
+      const updateFollowupMeetingRatings = (
+        items: FollowUp[],
+      ): FollowUp[] =>
+        items.map((item) => {
+          if (
+            !item.meeting ||
+            Number(item.meeting.id) !==
+              Number(meeting.id)
+          ) {
+            return item;
+          }
+
+          return {
+            ...item,
+            meeting: {
+              ...item.meeting,
+
+              meetingRating:
+                updatedMeeting.meetingRating ?? null,
+
+              meetingRatedBy:
+                updatedMeeting.meetingRatedBy ?? null,
+
+              meetingRatedAt:
+                updatedMeeting.meetingRatedAt ?? null,
+            },
+          };
+        });
+
+      setAllFollowups(
+        updateFollowupMeetingRatings,
+      );
+
+      setOverdueFollowups(
+        updateFollowupMeetingRatings,
+      );
+
+      setSelectedFollowups(
+        updateFollowupMeetingRatings,
+      );
+
+      setMessage(
+        meetingRating === null
+          ? 'Meeting rating removed successfully'
+          : 'Meeting rating updated successfully',
+      );
+    } catch (error: any) {
+      console.error(error);
+
+      const errorMessage =
+        error?.response?.data?.message;
+
+      setMessage(
+        Array.isArray(errorMessage)
+          ? errorMessage.join(', ')
+          : errorMessage ||
+            'Failed to update meeting rating',
+      );
+    } finally {
+      setSavingMeetingRating(null);
+    }
+  };
+
   const handleMarkCompleted = async (followupId: number) => {
   try {
     await axios.patch(
@@ -633,6 +865,147 @@ const getLeadPotentialText = (f: FollowUp) => {
       (f.lead as any)?.potentialPercentage ||
       '',
   ).trim();
+};
+
+const renderMeetingRating = (f: FollowUp) => {
+  const source = String(
+    f.sourceModule || '',
+  ).trim().toUpperCase();
+
+  if (
+    source !== 'MEETING' ||
+    !f.meeting?.id
+  ) {
+    return null;
+  }
+
+  const meeting = f.meeting;
+
+  return (
+    <div
+      className="flex flex-wrap items-center gap-2"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <span className="text-xs font-semibold text-gray-700">
+        Meeting Rating:
+      </span>
+
+      {canManageMeetingRating(meeting) ? (
+        <select
+          aria-label="Meeting Rating"
+          value={meeting.meetingRating ?? ''}
+          disabled={savingMeetingRating !== null}
+          onChange={(e) =>
+            updateMeetingRating(
+              meeting,
+              e.target.value === ''
+                ? null
+                : Number(e.target.value),
+            )
+          }
+          className="rounded-lg border border-gray-400 bg-white px-2 py-1 text-xs font-semibold text-gray-800 disabled:opacity-50"
+        >
+          <option value="">Not Rated</option>
+
+          {Array.from(
+            { length: 10 },
+            (_, i) => i + 1,
+          ).map((rating) => (
+            <option
+              key={rating}
+              value={rating}
+            >
+              {rating}/10
+            </option>
+          ))}
+        </select>
+      ) : (
+        <span className="rounded-lg border border-gray-300 bg-gray-50 px-2 py-1 text-xs font-semibold text-gray-800">
+          {meeting.meetingRating != null
+            ? `${meeting.meetingRating}/10`
+            : 'Not Rated'}
+        </span>
+      )}
+
+      {savingMeetingRating === meeting.id && (
+        <span className="text-xs text-gray-500">
+          Saving...
+        </span>
+      )}
+    </div>
+  );
+};
+
+const renderLeadRating = (f: FollowUp) => {
+  const source = String(
+    f.sourceModule || '',
+  ).trim().toUpperCase();
+
+  const isLeadFollowup =
+    source === 'LEAD' ||
+    (
+      (source === 'FOLLOWUP' || source === '') &&
+      !f.meetingId &&
+      !f.contactId &&
+      !f.tradingMeetingId
+    );
+
+  if (!isLeadFollowup || !f.lead?.id) {
+    return null;
+  }
+
+  const lead = f.lead;
+
+  return (
+        <div
+      className="flex flex-wrap items-center gap-2"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <span className="text-xs font-semibold text-gray-700">
+        Lead Rating:
+      </span>
+
+      {canManageLeadRating ? (
+        <select
+          aria-label="Lead Rating"
+          value={lead.leadRating ?? ''}
+          disabled={savingLeadRating !== null}
+          onChange={(e) =>
+            updateLeadRating(
+              lead.id,
+              e.target.value === ''
+                ? null
+                : Number(e.target.value),
+            )
+          }
+          className="rounded-lg border border-gray-400 bg-white px-2 py-1 text-xs font-semibold text-gray-800 disabled:opacity-50"
+        >
+          <option value="">Not Rated</option>
+
+          {Array.from(
+            { length: 10 },
+            (_, i) => i + 1,
+          ).map((rating) => (
+            <option key={rating} value={rating}>
+              {rating}/10
+            </option>
+          ))}
+        </select>
+      ) : (
+        <span className="rounded-lg border border-gray-300 bg-gray-50 px-2 py-1 text-xs font-semibold text-gray-800">
+          {lead.leadRating != null
+            ? `${lead.leadRating}/10`
+            : 'Not Rated'}
+        </span>
+      )}
+
+      {savingLeadRating === lead.id && (
+        <span className="text-xs text-gray-500">
+          Saving...
+        </span>
+      )}
+    </div>
+  );
 };
 
 const getFollowupCustomerName = (f: FollowUp) => {
@@ -949,11 +1322,23 @@ const filteredSelectedFollowups = selectedFollowups.filter((f) => {
             Due: {formatDate(f.followUpDate)}
           </p>
 
-          {getLeadPotentialText(f) && (
+        {getLeadPotentialText(f) && (
   <p className="text-sm text-gray-700">
     Potential: {getLeadPotentialText(f)}
   </p>
 )}
+
+                    {f.lead?.id && (
+            <div className="mt-2 mb-2">
+              {renderLeadRating(f)}
+            </div>
+          )}
+
+          {f.meeting?.id && (
+            <div className="mt-2 mb-2">
+              {renderMeetingRating(f)}
+            </div>
+          )}
 
           {f.note && (
             <p className="mt-1 text-sm text-gray-700">
@@ -1382,10 +1767,22 @@ setStaffFilterId('');
                   </p>
                 )}
 
-                {getLeadLocationText(f) && (
+                                {getLeadLocationText(f) && (
                   <p className="mb-2 text-sm text-gray-700">
                     {getLeadLocationText(f)}
                   </p>
+                )}
+
+                                {f.lead?.id && (
+                  <div className="mb-2">
+                    {renderLeadRating(f)}
+                  </div>
+                )}
+
+                {f.meeting?.id && (
+                  <div className="mb-2">
+                    {renderMeetingRating(f)}
+                  </div>
                 )}
 
                 {getLeadPotentialText(f) && (
@@ -1564,6 +1961,18 @@ setStaffFilterId('');
     <span className="font-medium">Potential:</span>{' '}
     {getLeadPotentialText(f)}
   </p>
+)}
+
+{f.lead?.id && (
+  <div className="mb-2">
+    {renderLeadRating(f)}
+  </div>
+)}
+
+{f.meeting?.id && (
+  <div className="mb-2">
+    {renderMeetingRating(f)}
+  </div>
 )}
 
                   <p className="mb-2 text-sm">

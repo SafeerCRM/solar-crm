@@ -29,7 +29,13 @@ type Meeting = {
   assignedToName?: string | null;
   meetingType: string;
   meetingCategory?: string | null;
-  status: string;
+    status: string;
+
+  meetingRating?: number | null;
+  meetingRatedBy?: number | null;
+  meetingRatedAt?: string | null;
+  solarStoreId?: number | null;
+
   notes?: string | null;
   reason?: string | null;
   outcome?: string | null;
@@ -77,12 +83,18 @@ export default function MeetingPage() {
   const [meetingPage, setMeetingPage] = useState(1);
 const [meetingTotal, setMeetingTotal] = useState(0);
 const meetingLimit = 50;
-  const [message, setMessage] = useState('');
+    const [message, setMessage] = useState('');
+
+  const [savingMeetingRating, setSavingMeetingRating] =
+    useState<number | null>(null);
   const [editingMeetingId, setEditingMeetingId] = useState<number | null>(null);
 const [editingCustomerName, setEditingCustomerName] = useState('');
   const [loading, setLoading] = useState(false);
   const [mounted, setMounted] = useState(false);
-  const [currentUserRoles, setCurrentUserRoles] = useState<string[]>([]);
+    const [currentUserRoles, setCurrentUserRoles] = useState<string[]>([]);
+
+  const [currentUserId, setCurrentUserId] =
+    useState<number | null>(null);
   const [selectedDate, setSelectedDate] = useState<Dayjs | null>(dayjs());
 
   const [searchName, setSearchName] = useState('');
@@ -97,6 +109,10 @@ const [bulkAssigning, setBulkAssigning] = useState(false);
 const [meetingCategory, setMeetingCategory] = useState('');
 const [meetingStatus, setMeetingStatus] = useState('');
 const [month, setMonth] = useState('');
+const [ratingFrom, setRatingFrom] = useState('');
+const [ratingTo, setRatingTo] = useState('');
+const [ratingStatus, setRatingStatus] = useState('ALL');
+const [ratingSort, setRatingSort] = useState('');
 
 const [
   pendingFromDays,
@@ -126,7 +142,12 @@ const [calledMeetingIds, setCalledMeetingIds] = useState<number[]>([]);
 
   if (storedUser) {
     try {
-      const parsed = JSON.parse(storedUser);
+            const parsed = JSON.parse(storedUser);
+
+      setCurrentUserId(
+        Number(parsed?.id ?? parsed?.sub) || null,
+      );
+
       setCurrentUserRoles(
         Array.isArray(parsed?.roles) ? parsed.roles : [],
       );
@@ -151,6 +172,10 @@ const [calledMeetingIds, setCalledMeetingIds] = useState<number[]>([]);
       setMeetingCategory(parsed.meetingCategory || '');
       setMeetingStatus(parsed.meetingStatus || '');
       setMonth(parsed.month || '');
+            setRatingFrom(parsed.ratingFrom || '');
+      setRatingTo(parsed.ratingTo || '');
+      setRatingStatus(parsed.ratingStatus || 'ALL');
+      setRatingSort(parsed.ratingSort || '');
       setPendingFromDays(
   parsed.pendingFromDays || '',
 );
@@ -206,6 +231,10 @@ month,
 pendingFromDays,
 pendingToDays,
 followUpFilter,
+ratingFrom,
+ratingTo,
+ratingStatus,
+ratingSort,
 meetingPage: pageNumber,
     }),
   );
@@ -219,20 +248,37 @@ meetingPage: pageNumber,
     setLoading(true);
     setMessage('');
 
-   const activeFilters =
-  overrideFilters || {
-    searchName,
-    searchPhone,
-    searchLocation,
-    meetingManagerName,
-    meetingManagerId,
-    meetingCategory,
-    meetingStatus,
-    month,
-    pendingFromDays,
-    pendingToDays,
-    followUpFilter,
-  };
+       const activeFilters = {
+      searchName,
+      searchPhone,
+      searchLocation,
+      meetingManagerName,
+      meetingManagerId,
+      meetingCategory,
+      meetingStatus,
+      month,
+      pendingFromDays,
+      pendingToDays,
+      followUpFilter,
+      ratingFrom,
+      ratingTo,
+      ratingStatus,
+      ratingSort,
+      ...(overrideFilters || {}),
+    };
+
+    if (
+      activeFilters.ratingStatus !== 'UNRATED' &&
+      activeFilters.ratingFrom &&
+      activeFilters.ratingTo &&
+      Number(activeFilters.ratingFrom) >
+        Number(activeFilters.ratingTo)
+    ) {
+      setMessage(
+        'Rating From cannot be greater than Rating To',
+      );
+      return;
+    }
 
     const params: Record<string, string | number> = {
       page: pageNumber,
@@ -318,6 +364,33 @@ if (
   ).trim();
 }
 
+    if (activeFilters.ratingStatus === 'UNRATED') {
+      params.ratingStatus = 'UNRATED';
+    } else {
+      if (activeFilters.ratingStatus === 'RATED') {
+        params.ratingStatus = 'RATED';
+      }
+
+      if (activeFilters.ratingFrom) {
+        params.ratingFrom = Number(
+          activeFilters.ratingFrom,
+        );
+      }
+
+      if (activeFilters.ratingTo) {
+        params.ratingTo = Number(
+          activeFilters.ratingTo,
+        );
+      }
+    }
+
+    if (
+      activeFilters.ratingSort === 'ASC' ||
+      activeFilters.ratingSort === 'DESC'
+    ) {
+      params.ratingSort = activeFilters.ratingSort;
+    }
+
     const res = await axios.get(`${backendUrl}/meetings`, {
       headers: getAuthHeaders(),
       params,
@@ -384,6 +457,19 @@ const exportFilteredMeetings = async () => {
     return;
   }
 
+
+  if (
+    ratingStatus !== 'UNRATED' &&
+    ratingFrom &&
+    ratingTo &&
+    Number(ratingFrom) > Number(ratingTo)
+  ) {
+    setMessage(
+      'Rating From cannot be greater than Rating To',
+    );
+    return;
+  }
+
   try {
     setExportingMeetings(true);
     setMessage('');
@@ -421,6 +507,24 @@ const exportFilteredMeetings = async () => {
 
           month:
   month || undefined,
+
+            ratingFrom:
+            ratingStatus !== 'UNRATED' && ratingFrom
+              ? Number(ratingFrom)
+              : undefined,
+
+          ratingTo:
+            ratingStatus !== 'UNRATED' && ratingTo
+              ? Number(ratingTo)
+              : undefined,
+
+          ratingStatus:
+            ratingStatus !== 'ALL'
+              ? ratingStatus
+              : undefined,
+
+          ratingSort:
+            ratingSort || undefined,
 
 pendingFromDays:
   pendingFromDays ||
@@ -613,6 +717,162 @@ const isOwner =
 const isMeetingAssistant =
   currentUserRoles.includes('MEETING_ASSISTANT');
 
+  const canManageMeetingRating = (meeting: Meeting) => {
+  if (!currentUserId) return false;
+
+  if (currentUserRoles.includes('SOLAR_STORE')) {
+    return (
+      Number(meeting.solarStoreId) > 0 &&
+      Number(meeting.createdBy) === currentUserId
+    );
+  }
+
+  if (currentUserRoles.includes('OWNER')) {
+    return true;
+  }
+
+  if (currentUserRoles.includes('SOLAR_FRANCHISE')) {
+    return (
+      Number(meeting.createdBy) === currentUserId ||
+      Number(meeting.assignedTo) === currentUserId
+    );
+  }
+
+  if (currentUserRoles.includes('MEETING_ASSISTANT')) {
+    return true;
+  }
+
+  if (currentUserRoles.includes('MEETING_MANAGER')) {
+    return Number(meeting.assignedTo) === currentUserId;
+  }
+
+  return false;
+};
+
+const updateMeetingRating = async (
+  meeting: Meeting,
+  meetingRating: number | null,
+) => {
+  if (
+    !canManageMeetingRating(meeting) ||
+    savingMeetingRating !== null
+  ) {
+    return;
+  }
+
+  if ((meeting.meetingRating ?? null) === meetingRating) {
+    return;
+  }
+
+  try {
+    setSavingMeetingRating(meeting.id);
+    setMessage('');
+
+    const res = await axios.patch(
+      `${backendUrl}/meetings/${meeting.id}`,
+      { meetingRating },
+      { headers: getAuthHeaders() },
+    );
+
+    setMeetings((prev) =>
+      prev.map((item) =>
+        item.id === meeting.id
+          ? {
+              ...item,
+              meetingRating:
+                res.data.meetingRating ?? null,
+              meetingRatedBy:
+                res.data.meetingRatedBy ?? null,
+              meetingRatedAt:
+                res.data.meetingRatedAt ?? null,
+            }
+          : item,
+      ),
+    );
+
+        const hasActiveRatingFilters =
+      !!ratingFrom ||
+      !!ratingTo ||
+      ratingStatus !== 'ALL' ||
+      !!ratingSort;
+
+    if (hasActiveRatingFilters) {
+      setMeetingPage(1);
+      saveMeetingFilters(1);
+      await fetchMeetings(1);
+    } else {
+      setMessage(
+        'Meeting rating updated successfully',
+      );
+    }
+  } catch (err: any) {
+    console.error(err);
+
+    const errorMessage = err?.response?.data?.message;
+
+    setMessage(
+      Array.isArray(errorMessage)
+        ? errorMessage.join(', ')
+        : errorMessage || 'Failed to update meeting rating',
+    );
+  } finally {
+    setSavingMeetingRating(null);
+  }
+};
+
+const renderMeetingRating = (meeting: Meeting) => {
+  return (
+    <div
+      className="flex flex-wrap items-center gap-2"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <span className="text-sm font-medium text-gray-700">
+        Meeting Rating:
+      </span>
+
+      {canManageMeetingRating(meeting) ? (
+        <select
+          aria-label="Meeting Rating"
+          value={meeting.meetingRating ?? ''}
+          disabled={savingMeetingRating !== null}
+          onChange={(e) =>
+            updateMeetingRating(
+              meeting,
+              e.target.value === ''
+                ? null
+                : Number(e.target.value),
+            )
+          }
+          className="rounded-lg border border-gray-400 bg-white px-2 py-1 text-sm font-semibold text-gray-800 disabled:opacity-50"
+        >
+          <option value="">Not Rated</option>
+
+          {Array.from(
+            { length: 10 },
+            (_, i) => i + 1,
+          ).map((rating) => (
+            <option key={rating} value={rating}>
+              {rating}/10
+            </option>
+          ))}
+        </select>
+      ) : (
+        <span className="rounded-lg border border-gray-300 bg-gray-50 px-2 py-1 text-sm font-semibold text-gray-800">
+          {meeting.meetingRating != null
+            ? `${meeting.meetingRating}/10`
+            : 'Not Rated'}
+        </span>
+      )}
+
+      {savingMeetingRating === meeting.id && (
+        <span className="text-xs text-gray-500">
+          Saving...
+        </span>
+      )}
+    </div>
+  );
+};
+
   const startMeetingAutoCall = async () => {
   if (filteredMeetings.length === 0) {
     alert('No meetings available for autocall');
@@ -677,17 +937,35 @@ const bulkAssignFilteredMeetings = async () => {
     return;
   }
 
-  const hasAnyFilter =
-  !!meetingManagerId ||
-  !!meetingStatus ||
-  !!meetingCategory ||
-  !!month ||
-  !!searchName.trim() ||
-  !!searchPhone.trim() ||
-  !!searchLocation.trim() ||
-  !!pendingFromDays ||
-!!pendingToDays ||
-  followUpFilter !== 'WITHOUT';
+    if (
+    ratingStatus !== 'UNRATED' &&
+    ratingFrom &&
+    ratingTo &&
+    Number(ratingFrom) > Number(ratingTo)
+  ) {
+    setMessage(
+      'Rating From cannot be greater than Rating To',
+    );
+    return;
+  }
+
+    const hasAnyFilter =
+    !!meetingManagerId ||
+    !!meetingManagerName.trim() ||
+    !!meetingStatus ||
+    !!meetingCategory ||
+    !!month ||
+    !!searchName.trim() ||
+    !!searchPhone.trim() ||
+    !!searchLocation.trim() ||
+    !!pendingFromDays ||
+    !!pendingToDays ||
+    (
+      ratingStatus !== 'UNRATED' &&
+      (!!ratingFrom || !!ratingTo)
+    ) ||
+    ratingStatus === 'RATED' ||
+    ratingStatus === 'UNRATED';
 
   if (!hasAnyFilter) {
     setMessage('Please apply at least one filter before bulk assigning meetings.');
@@ -709,8 +987,23 @@ const bulkAssignFilteredMeetings = async () => {
       {
         assignedTo: selectedManager.id,
         assignedToName: selectedManager.name,
-        filters: {
+                filters: {
           assignedTo: meetingManagerId || undefined,
+
+          assignedToName:
+            meetingManagerName.trim() || undefined,
+
+          ratingFrom:
+            ratingStatus !== 'UNRATED' && ratingFrom
+              ? Number(ratingFrom)
+              : undefined,
+
+          ratingTo:
+            ratingStatus !== 'UNRATED' && ratingTo
+              ? Number(ratingTo)
+              : undefined,
+
+          ratingStatus,
           status: meetingStatus || undefined,
           meetingCategory: meetingCategory || undefined,
           month: month || undefined,
@@ -761,6 +1054,11 @@ pendingToDays:
   setMeetingStatus('');
   setMonth('');
 
+    setRatingFrom('');
+  setRatingTo('');
+  setRatingStatus('ALL');
+  setRatingSort('');
+
 setPendingFromDays('');
 setPendingToDays('');
 
@@ -775,10 +1073,14 @@ setMeetingPage(1);
     meetingManagerId: '',
     meetingCategory: '',
     meetingStatus: '',
-    month: '',
-pendingFromDays: '',
-pendingToDays: '',
-followUpFilter: 'WITHOUT',
+        month: '',
+    pendingFromDays: '',
+    pendingToDays: '',
+    followUpFilter: 'WITHOUT',
+    ratingFrom: '',
+    ratingTo: '',
+    ratingStatus: 'ALL',
+    ratingSort: '',
   });
 };
 
@@ -909,6 +1211,81 @@ followUpFilter: 'WITHOUT',
           onChange={(e) => setMonth(e.target.value)}
           className="rounded border p-2"
         />
+
+                <select
+          aria-label="Rating From"
+          value={ratingFrom}
+          onChange={(e) =>
+            setRatingFrom(e.target.value)
+          }
+          disabled={ratingStatus === 'UNRATED'}
+          className="rounded border border-gray-400 bg-white p-2 disabled:bg-gray-100 disabled:opacity-50"
+        >
+          <option value="">Rating From</option>
+
+          {Array.from(
+            { length: 10 },
+            (_, i) => i + 1,
+          ).map((rating) => (
+            <option key={rating} value={rating}>
+              {rating}/10
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="Rating To"
+          value={ratingTo}
+          onChange={(e) =>
+            setRatingTo(e.target.value)
+          }
+          disabled={ratingStatus === 'UNRATED'}
+          className="rounded border border-gray-400 bg-white p-2 disabled:bg-gray-100 disabled:opacity-50"
+        >
+          <option value="">Rating To</option>
+
+          {Array.from(
+            { length: 10 },
+            (_, i) => i + 1,
+          ).map((rating) => (
+            <option key={rating} value={rating}>
+              {rating}/10
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="Rating Status"
+          value={ratingStatus}
+          onChange={(e) => {
+            const value = e.target.value;
+
+            setRatingStatus(value);
+
+            if (value === 'UNRATED') {
+              setRatingFrom('');
+              setRatingTo('');
+            }
+          }}
+          className="rounded border border-gray-400 bg-white p-2"
+        >
+          <option value="ALL">All Ratings</option>
+          <option value="RATED">Rated</option>
+          <option value="UNRATED">Not Rated</option>
+        </select>
+
+        <select
+          aria-label="Rating Sorting"
+          value={ratingSort}
+          onChange={(e) =>
+            setRatingSort(e.target.value)
+          }
+          className="rounded border border-gray-400 bg-white p-2"
+        >
+          <option value="">Rating Sort: Default</option>
+          <option value="ASC">Rating: Low to High</option>
+          <option value="DESC">Rating: High to Low</option>
+        </select>
 
         {isOwner && (
   <select
@@ -1049,7 +1426,19 @@ followUpFilter: 'WITHOUT',
         <div className="flex flex-wrap gap-2">
   <button
     type="button"
-    onClick={() => {
+        onClick={() => {
+      if (
+        ratingStatus !== 'UNRATED' &&
+        ratingFrom &&
+        ratingTo &&
+        Number(ratingFrom) > Number(ratingTo)
+      ) {
+        setMessage(
+          'Rating From cannot be greater than Rating To',
+        );
+        return;
+      }
+
       saveMeetingFilters(1);
       setMeetingPage(1);
       fetchMeetings(1);
@@ -1119,10 +1508,14 @@ followUpFilter: 'WITHOUT',
               key={`calendar-${m.id}`}
               className="rounded-xl border p-3"
             >
-              <div className="font-medium">{m.customerName}</div>
+                           <div className="font-medium">{m.customerName}</div>
               <div className="text-sm text-gray-600">{m.mobile}</div>
               <div className="text-xs text-gray-500">
                 {new Date(m.scheduledAt).toLocaleString()}
+              </div>
+
+              <div className="mt-2">
+                {renderMeetingRating(m)}
               </div>
 
               {followUpFilter ===
@@ -1285,10 +1678,14 @@ followUpFilter: 'WITHOUT',
                     {m.gpsAddress || m.address || 'No address'}
                   </p>
 
-                  <p>
+                                    <p>
                     <span className="font-medium">Meeting Count:</span>{' '}
                     {m.meetingCount || '-'}
                   </p>
+
+                  <div className="py-1">
+                    {renderMeetingRating(m)}
+                  </div>
 
                   <p className="break-words">
                     <span className="font-medium">Next Action:</span>{' '}
