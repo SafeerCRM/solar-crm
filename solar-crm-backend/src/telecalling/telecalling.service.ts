@@ -1279,21 +1279,13 @@ if (normalizedPhoneFilter) {
   );
 }
 
-    // For active view only, exclude contacts that already have any saved outcome.
-    // Keep contacts that only have INITIATED logs, because they are not completed yet.
-    if (
+    // Active Contacts should contain only fresh, uncalled contacts.
+// Previously called reassigned contacts remain accessible in History.
+if (
   normalizedView !== 'storage' &&
   !this.hasAnyRole(user, ['TELECALLING_ASSISTANT' as any])
 ) {
-  qb.andWhere(
-  `(
-    contact.hasCalled = false
-    OR (
-      contact."reassignedForCallingAt" IS NOT NULL
-      AND contact."reassignedCallingCompletedAt" IS NULL
-    )
-  )`,
-);
+  qb.andWhere('contact.hasCalled = false');
 }
 
     const data = await qb.getMany();
@@ -5431,7 +5423,16 @@ async getContactHistory(
 
 if (mode === 'history') {
   qb.andWhere(
-    `${latestActivityExpression} BETWEEN :fromDate AND :toDate`,
+    `(
+      ${latestActivityExpression} BETWEEN :fromDate AND :toDate
+      OR (
+        contact."hasCalled" = true
+        AND contact."isInStorage" = false
+        AND contact."stage" = 'TELECALLING'
+        AND contact."reassignedForCallingAt" IS NOT NULL
+        AND contact."reassignedCallingCompletedAt" IS NULL
+      )
+    )`,
     {
       fromDate,
       toDate,
