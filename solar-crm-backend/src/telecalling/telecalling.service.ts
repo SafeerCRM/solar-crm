@@ -2727,9 +2727,26 @@ await this.contactRepository.save(contact);
   note?: string,
   leadRating?: number | null,
 ) {
-  const contact = await this.contactRepository.findOne({
-    where: { id },
-  });
+  return this.contactRepository.manager.transaction(
+  async (manager) => {
+    const contactRepository = manager.getRepository(
+      this.contactRepository.target,
+    );
+
+    const contactNoteRepository = manager.getRepository(
+      this.contactNoteRepository.target,
+    );
+
+    const leadRepository = manager.getRepository(
+      this.leadRepository.target,
+    );
+
+    const contact = await contactRepository.findOne({
+      where: { id },
+      lock: {
+        mode: 'pessimistic_write',
+      },
+    });
 
   if (!contact) {
     throw new NotFoundException('Telecalling contact not found');
@@ -2775,9 +2792,9 @@ if (!cleanNote) {
 
   const normalizedPhone = this.normalizePhone(contact.phone);
 
-  const existingLead = await this.leadRepository.findOne({
-    where: { phone: normalizedPhone },
-  });
+  const existingLead = await leadRepository.findOne({
+  where: { phone: normalizedPhone },
+});
 
   if (existingLead) {
     throw new BadRequestException(
@@ -2793,7 +2810,7 @@ const finalLeadRemarks = latestContext
   ? `${latestContext}\n${cleanNote}`
   : cleanNote;
 
-  const lead = this.leadRepository.create({
+  const lead = leadRepository.create({
     name: contact.name,
     phone: normalizedPhone,
     city: contact.city,
@@ -2824,6 +2841,9 @@ const finalLeadRemarks = latestContext
   const savedLead =
   await this.leadsService.createLeadWithDuplicateProtection(
     lead,
+    undefined,
+    undefined,
+    manager,
   );
 
   contact.convertedToLead = true;
@@ -2839,8 +2859,8 @@ console.log(`Stage change check: contact ${contact.id} → ${(contact as any).st
     ? `${contact.remarks}\nConverted to lead by ${user.name} and assigned to ${leadManager.name}`
     : `Converted to lead by ${user.name} and assigned to ${leadManager.name}`;
 
-    await this.contactNoteRepository.save(
-  this.contactNoteRepository.create({
+   await contactNoteRepository.save(
+  contactNoteRepository.create({
     contactId: contact.id,
     note: cleanNote,
     createdBy: user.id,
@@ -2848,14 +2868,16 @@ console.log(`Stage change check: contact ${contact.id} → ${(contact as any).st
   } as any),
 );
 
-  await this.contactRepository.save(contact);
+await contactRepository.save(contact);
 
-  return {
-    message: 'Contact converted to lead successfully',
-    lead: savedLead,
-    assignedTo: leadManager.id,
-    assignedToName: leadManager.name,
-  };
+      return {
+      message: 'Contact converted to lead successfully',
+      lead: savedLead,
+      assignedTo: leadManager.id,
+      assignedToName: leadManager.name,
+    };
+  },
+);
 }
 
    async convertContactToMeeting(
@@ -2885,9 +2907,30 @@ console.log(`Stage change check: contact ${contact.id} → ${(contact as any).st
     normalizedMeetingRating = meetingRating;
   }
 
-  const contact = await this.contactRepository.findOne({
-    where: { id },
-  });
+  return this.contactRepository.manager.transaction(
+  async (manager) => {
+    const contactRepository = manager.getRepository(
+      this.contactRepository.target,
+    );
+
+    const contactNoteRepository = manager.getRepository(
+      this.contactNoteRepository.target,
+    );
+
+    const leadRepository = manager.getRepository(
+      this.leadRepository.target,
+    );
+
+    const meetingRepository = manager.getRepository(
+      this.meetingRepository.target,
+    );
+
+    const contact = await contactRepository.findOne({
+      where: { id },
+      lock: {
+        mode: 'pessimistic_write',
+      },
+    });
 
   if (!contact) {
     throw new NotFoundException('Telecalling contact not found');
@@ -2936,7 +2979,7 @@ const finalMeetingNotes = latestContext
   ? `${latestContext}\n${cleanNote}`
   : cleanNote;
 
-  let lead = await this.leadRepository
+  let lead = await leadRepository
   .createQueryBuilder('lead')
   .where(
     `RIGHT(
@@ -2976,10 +3019,13 @@ const finalMeetingNotes = latestContext
 
   try {
     lead =
-      await this.leadsService
-        .createLeadWithDuplicateProtection(
-          newLeadData,
-        );
+  await this.leadsService
+    .createLeadWithDuplicateProtection(
+      newLeadData,
+      undefined,
+      undefined,
+      manager,
+    );
   } catch (error) {
     /*
      * Another request may have created this Lead
@@ -2996,8 +3042,8 @@ const finalMeetingNotes = latestContext
       throw error;
     }
 
-    lead = await this.leadRepository
-      .createQueryBuilder('lead')
+    lead = await leadRepository
+  .createQueryBuilder('lead')
       .where(
         `RIGHT(
           REGEXP_REPLACE(
@@ -3022,7 +3068,7 @@ const finalMeetingNotes = latestContext
       ? `${lead.remarks}\nMeeting reassigned by ${user.name}`
       : `Meeting reassigned by ${user.name}`;
 
-    await this.leadRepository.update(lead.id, {
+    await leadRepository.update(lead.id, {
       assignedTo: meetingManager.id,
       originTelecallerId: lead.originTelecallerId || contact.assignedTo,
       originTelecallerName:
@@ -3040,7 +3086,7 @@ const finalMeetingNotes = latestContext
     throw new BadRequestException('Unable to create or load lead');
   }
 
-    const existingMeeting = await this.meetingRepository
+   const existingMeeting = await meetingRepository
     .createQueryBuilder('meeting')
     .leftJoinAndSelect('meeting.lead', 'lead')
     .where('lead.id = :leadId', { leadId: lead.id })
@@ -3052,7 +3098,7 @@ const finalMeetingNotes = latestContext
 
 
     if (existingMeeting) {
-    await this.meetingRepository.update(existingMeeting.id, {
+    await meetingRepository.update(existingMeeting.id, {
       ...(
         normalizedMeetingRating !== undefined &&
         normalizedMeetingRating !==
@@ -3071,7 +3117,7 @@ const finalMeetingNotes = latestContext
       scheduledAt: new Date(),
     } as any);
     } else {
-    await this.meetingRepository.save({
+    await meetingRepository.save({
       lead: { id: lead.id },
 
       meetingRating:
@@ -3114,7 +3160,7 @@ const finalMeetingNotes = latestContext
     ? `${contact.remarks}\nConverted/reassigned to meeting by ${user.name}`
     : `Converted/reassigned to meeting by ${user.name}`;
 
-  await this.contactRepository.update(contact.id, {
+ await contactRepository.update(contact.id, {
     convertedToLead: true,
     status: ContactStatus.CONVERTED,
     phone: normalizedPhone,
@@ -3122,8 +3168,8 @@ const finalMeetingNotes = latestContext
     remarks: updatedContactRemarks,
   } as any);
 
-  await this.contactNoteRepository.save(
-  this.contactNoteRepository.create({
+  await contactNoteRepository.save(
+  contactNoteRepository.create({
     contactId: contact.id,
     note: cleanNote,
     createdBy: user.id,
@@ -3131,14 +3177,16 @@ const finalMeetingNotes = latestContext
   } as any),
 );
 
-  return {
-    message: existingMeeting
-      ? 'Meeting reassigned successfully'
-      : 'Contact converted to meeting successfully',
-    meetingManagerId: meetingManager.id,
-    meetingManagerName: meetingManager.name,
-    leadId: lead.id,
-  };
+     return {
+      message: existingMeeting
+        ? 'Meeting reassigned successfully'
+        : 'Contact converted to meeting successfully',
+      meetingManagerId: meetingManager.id,
+      meetingManagerName: meetingManager.name,
+      leadId: lead.id,
+    };
+  },
+);
 }
 
 private validateStorageAssignmentAccess(user: any) {
@@ -4372,6 +4420,558 @@ async reassignSelectedContacts(
       console.error('Cleanup failed:', error);
     }
   }
+
+  @Cron('*/5 1-5 * * *', {
+  timeZone: 'Asia/Kolkata',
+})
+async cleanupExpiredTelecallingContacts() {
+  if (
+    process.env.TELECALLING_CONTACT_CLEANUP_ENABLED !== 'true'
+  ) {
+    return;
+  }
+
+  const dryRun =
+    process.env.TELECALLING_CONTACT_CLEANUP_DRY_RUN !== 'false';
+
+  const batchSize = 1000;
+
+  const eligibilityCondition = `
+    c."stage" = 'TELECALLING'
+    AND c."status"::text = 'NEW'
+    AND c."hasCalled" = true
+    AND c."isInStorage" = false
+    AND c."convertedToLead" = false
+
+    AND EXISTS (
+      SELECT 1
+      FROM public.contact_call_history h
+      WHERE h."contactId" = c.id
+        AND UPPER(
+          TRIM(COALESCE(h."callStatus", ''))
+        ) NOT IN ('INITIATED', '')
+        AND h."createdAt" <=
+          NOW() - INTERVAL '90 days'
+    )
+
+    AND NOT EXISTS (
+      SELECT 1
+      FROM public.contact_call_history h
+      WHERE h."contactId" = c.id
+        AND h."createdAt" >
+          NOW() - INTERVAL '90 days'
+    )
+
+    AND NOT EXISTS (
+      SELECT 1
+      FROM public.follow_up f
+      WHERE f."contactId" = c.id
+    )
+
+    AND NOT EXISTS (
+      SELECT 1
+      FROM public.call_log cl
+      WHERE cl."contactId" = c.id
+    )
+  `;
+
+  try {
+    if (dryRun) {
+      const result = await this.contactRepository.query(`
+        SELECT COUNT(*) AS eligible_contacts
+        FROM public.telecalling_contact c
+        WHERE ${eligibilityCondition}
+      `);
+
+      const eligibleContacts = Number(
+        result[0]?.eligible_contacts || 0,
+      );
+
+      console.log(
+        `[Telecalling Cleanup] DRY RUN: ${eligibleContacts} eligible contacts. No data deleted.`,
+      );
+
+      return;
+    }
+
+    const result =
+      await this.contactRepository.manager.transaction(
+        async (manager) => {
+          await manager.query(`
+            SET LOCAL lock_timeout = '5s'
+          `);
+
+          await manager.query(`
+            SET LOCAL statement_timeout = '120s'
+          `);
+
+          const lockResult = await manager.query(`
+            SELECT pg_try_advisory_xact_lock(
+              9020261130::bigint
+            ) AS acquired
+          `);
+
+          if (!lockResult[0]?.acquired) {
+            return {
+              skipped: true,
+              contacts: 0,
+              history: 0,
+              notes: 0,
+              recordings: 0,
+            };
+          }
+
+          const candidates = await manager.query(`
+            SELECT c.id
+            FROM public.telecalling_contact c
+            WHERE ${eligibilityCondition}
+            ORDER BY c.id ASC
+            LIMIT ${batchSize}
+            FOR UPDATE OF c SKIP LOCKED
+          `);
+
+          const candidateIds = candidates.map(
+            (row: { id: number }) => Number(row.id),
+          );
+
+          if (!candidateIds.length) {
+            return {
+              skipped: false,
+              contacts: 0,
+              history: 0,
+              notes: 0,
+              recordings: 0,
+            };
+          }
+
+          await manager.query(
+  `
+    SELECT id
+    FROM public.contact_call_history
+    WHERE "contactId" = ANY($1::integer[])
+    ORDER BY id
+    FOR UPDATE
+  `,
+  [candidateIds],
+);
+
+await manager.query(
+  `
+    SELECT id
+    FROM public.contact_note
+    WHERE "contactId" = ANY($1::integer[])
+    ORDER BY id
+    FOR UPDATE
+  `,
+  [candidateIds],
+);
+
+          // Recheck eligibility after acquiring locks.
+          const verified = await manager.query(
+            `
+              SELECT c.id
+              FROM public.telecalling_contact c
+              WHERE c.id = ANY($1::integer[])
+                AND ${eligibilityCondition}
+            `,
+            [candidateIds],
+          );
+
+          const ids = verified.map(
+            (row: { id: number }) => Number(row.id),
+          );
+
+          if (!ids.length) {
+            return {
+              skipped: false,
+              contacts: 0,
+              history: 0,
+              notes: 0,
+              recordings: 0,
+            };
+          }
+
+          // Archive complete contact details.
+const archivedContacts = await manager.query(
+  `
+    WITH inserted AS (
+      INSERT INTO public.telecalling_contact_archive (
+        "originalContactId",
+        name,
+        phone,
+        city,
+        zone,
+        "assignedTo",
+        "assignedToName",
+        "lastCallAt",
+        "contactData"
+      )
+      SELECT
+        c.id,
+        c.name,
+        c.phone,
+        c.city,
+        c.zone,
+        c."assignedTo",
+        c."assignedToName",
+        (
+          SELECT MAX(h."createdAt")
+          FROM public.contact_call_history h
+          WHERE h."contactId" = c.id
+            AND UPPER(
+              TRIM(COALESCE(h."callStatus", ''))
+            ) NOT IN ('INITIATED', '')
+        ),
+        jsonb_build_object(
+  'address', c.address,
+  'location', c.location,
+  'kNo', c."kNo",
+  'createdAt', c."createdAt"
+)
+      FROM public.telecalling_contact c
+      WHERE c.id = ANY($1::integer[])
+      RETURNING id
+    )
+    SELECT COUNT(*) AS total
+    FROM inserted
+  `,
+  [ids],
+);
+
+if (
+  Number(archivedContacts[0]?.total || 0) !==
+  ids.length
+) {
+  throw new Error(
+    'Contact archive count mismatch. Rolling back.',
+  );
+}
+
+
+          // Preserve recording URLs before deleting records.
+          const queued = await manager.query(
+            `
+              WITH inserted AS (
+                INSERT INTO
+                  public.telecalling_recording_cleanup_queue (
+                    "contactId",
+                    "recordingUrl"
+                  )
+                SELECT
+                  recordings."contactId",
+                  recordings."recordingUrl"
+                FROM (
+                  SELECT
+                    r."contactId",
+                    r."recordingUrl"
+                  FROM
+                    public.telecalling_recording_reference r
+                  WHERE r."contactId" = ANY($1::integer[])
+
+                  UNION
+
+                  SELECT
+                    h."contactId",
+                    h."recordingUrl"
+                  FROM public.contact_call_history h
+                  WHERE h."contactId" = ANY($1::integer[])
+                    AND COALESCE(
+                      TRIM(h."recordingUrl"), ''
+                    ) <> ''
+                ) recordings
+                ON CONFLICT (
+                  "contactId",
+                  "recordingUrl"
+                ) DO NOTHING
+                RETURNING id
+              )
+              SELECT COUNT(*) AS total
+              FROM inserted
+            `,
+            [ids],
+          );
+
+          const deletedHistory = await manager.query(
+            `
+              WITH deleted AS (
+                DELETE FROM public.contact_call_history
+                WHERE "contactId" = ANY($1::integer[])
+                RETURNING id
+              )
+              SELECT COUNT(*) AS total
+              FROM deleted
+            `,
+            [ids],
+          );
+
+          const deletedNotes = await manager.query(
+            `
+              WITH deleted AS (
+                DELETE FROM public.contact_note
+                WHERE "contactId" = ANY($1::integer[])
+                RETURNING id
+              )
+              SELECT COUNT(*) AS total
+              FROM deleted
+            `,
+            [ids],
+          );
+
+          await manager.query(
+            `
+              DELETE FROM
+                public.telecalling_recording_reference
+              WHERE "contactId" = ANY($1::integer[])
+            `,
+            [ids],
+          );
+
+          const deletedContacts = await manager.query(
+            `
+              WITH deleted AS (
+                DELETE FROM public.telecalling_contact
+                WHERE id = ANY($1::integer[])
+                RETURNING id
+              )
+              SELECT COUNT(*) AS total
+              FROM deleted
+            `,
+            [ids],
+          );
+
+          const contactCount = Number(
+            deletedContacts[0]?.total || 0,
+          );
+
+          if (contactCount !== ids.length) {
+            throw new Error(
+              'Contact cleanup count mismatch. Rolling back.',
+            );
+          }
+
+          return {
+            skipped: false,
+            contacts: contactCount,
+            history: Number(
+              deletedHistory[0]?.total || 0,
+            ),
+            notes: Number(
+              deletedNotes[0]?.total || 0,
+            ),
+            recordings: Number(
+              queued[0]?.total || 0,
+            ),
+          };
+        },
+      );
+
+    console.log(
+      '[Telecalling Cleanup] Batch result:',
+      JSON.stringify(result),
+    );
+  } catch (error) {
+    console.error(
+      '[Telecalling Cleanup] Failed:',
+      error,
+    );
+  }
+}
+
+@Cron('30 4 * * *', {
+  timeZone: 'Asia/Kolkata',
+})
+async cleanupArchivedTelecallingRecordings() {
+  if (
+    process.env.TELECALLING_CONTACT_CLEANUP_ENABLED !== 'true' ||
+    process.env.TELECALLING_CONTACT_CLEANUP_DRY_RUN !== 'false'
+  ) {
+    return;
+  }
+
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  const bucket =
+    process.env.SUPABASE_CALL_RECORDINGS_BUCKET ||
+    'call-recordings';
+
+  if (!supabaseUrl || !serviceKey) {
+    console.error(
+      '[Recording Cleanup] Supabase configuration missing.',
+    );
+    return;
+  }
+
+  try {
+    const supabase = createClient(
+      supabaseUrl,
+      serviceKey,
+    );
+
+    const expectedOrigin = new URL(supabaseUrl).origin;
+
+    const expectedPrefix =
+      `/storage/v1/object/public/${bucket}/`;
+
+    const records = await this.contactRepository.query(`
+      SELECT
+        q.id,
+        q."contactId",
+        q."recordingUrl"
+      FROM
+        public.telecalling_recording_cleanup_queue q
+      WHERE q."status" IN ('PENDING', 'FAILED', 'PROTECTED')
+        AND EXISTS (
+          SELECT 1
+          FROM public.telecalling_contact_archive a
+          WHERE a."originalContactId" = q."contactId"
+        )
+        AND (
+          q."lastAttemptAt" IS NULL
+          OR q."lastAttemptAt" <
+            NOW() - INTERVAL '1 hour'
+        )
+      ORDER BY q.id ASC
+      LIMIT 200
+    `);
+
+    let deleted = 0;
+    let failed = 0;
+    let protectedCount = 0;
+
+    for (const record of records) {
+      try {
+        const recordingUrl = String(
+          record.recordingUrl || '',
+        );
+
+        const url = new URL(recordingUrl);
+
+        if (
+          url.origin !== expectedOrigin ||
+          !url.pathname.startsWith(expectedPrefix)
+        ) {
+          throw new Error(
+            'Recording URL outside configured storage.',
+          );
+        }
+
+        const filePath = decodeURIComponent(
+          url.pathname.slice(expectedPrefix.length),
+        );
+
+        if (
+          !/^recordings\/user-(?:\d+|unknown)\/\d+-[0-9a-fA-F-]{36}\.[a-zA-Z0-9]+$/.test(
+            filePath,
+          )
+        ) {
+          throw new Error(
+            'Unexpected recording file path.',
+          );
+        }
+
+        // Protect recordings still referenced elsewhere.
+        const references =
+          await this.contactRepository.query(
+            `
+              SELECT (
+                EXISTS (
+                  SELECT 1
+                  FROM public.call_log
+                  WHERE "recordingUrl" = $1
+                )
+                OR EXISTS (
+                  SELECT 1
+                  FROM public.contact_call_history
+                  WHERE "recordingUrl" = $1
+                )
+                OR EXISTS (
+                  SELECT 1
+                  FROM
+                    public.telecalling_recording_reference
+                  WHERE "recordingUrl" = $1
+                )
+              ) AS referenced
+            `,
+            [recordingUrl],
+          );
+
+        if (references[0]?.referenced) {
+          await this.contactRepository.query(
+            `
+              UPDATE
+                public.telecalling_recording_cleanup_queue
+              SET
+                "status" = 'PROTECTED',
+                "lastError" = 'Recording still referenced',
+                "lastAttemptAt" = NOW()
+              WHERE id = $1
+            `,
+            [record.id],
+          );
+
+          protectedCount++;
+          continue;
+        }
+
+        const result = await supabase.storage
+          .from(bucket)
+          .remove([filePath]);
+
+        if (result.error) {
+          throw new Error(result.error.message);
+        }
+
+        await this.contactRepository.query(
+          `
+            DELETE FROM
+              public.telecalling_recording_cleanup_queue
+            WHERE id = $1
+          `,
+          [record.id],
+        );
+
+        deleted++;
+      } catch (error) {
+        failed++;
+
+        const message =
+          error instanceof Error
+            ? error.message
+            : String(error);
+
+        await this.contactRepository.query(
+          `
+            UPDATE
+              public.telecalling_recording_cleanup_queue
+            SET
+              "status" = 'FAILED',
+              "attempts" = "attempts" + 1,
+              "lastError" = $2,
+              "lastAttemptAt" = NOW()
+            WHERE id = $1
+          `,
+          [record.id, message],
+        );
+      }
+    }
+
+    console.log(
+      '[Recording Cleanup]',
+      JSON.stringify({
+        processed: records.length,
+        deleted,
+        failed,
+        protected: protectedCount,
+      }),
+    );
+  } catch (error) {
+    console.error(
+      '[Recording Cleanup] Failed:',
+      error,
+    );
+  }
+}
 
     async updateContactName(id: number, name: string, user: any) {
     if (!name || !name.trim()) {

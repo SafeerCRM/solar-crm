@@ -26,6 +26,11 @@ export class ContactCallHistory {
   @Column({ type: 'text', nullable: true })
   notes: string;
 
+  
+
+  @Column({ nullable: true, type: 'text' })
+recordingUrl: string;
+
   @Column({ type: 'timestamp', nullable: true })
   nextFollowUpDate?: Date | null;
 
