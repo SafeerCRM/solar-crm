@@ -9,6 +9,9 @@ import { getAuthHeaders } from '@/lib/authHeaders';
 import AppSecurityGate from '@/components/AppSecurityGate';
 import LiveLocationManager from '@/components/LiveLocationManager';
 import BirthdayPopupManager from '@/components/BirthdayPopupManager';
+import StaffPushManager, {
+  unregisterStaffPushDevice,
+} from '@/components/StaffPushManager';
 
 
 const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL;
@@ -1372,13 +1375,17 @@ window.location.href =
         </div>
 
         <button
-          onClick={() => {
+         onClick={async () => {
   window.dispatchEvent(
     new Event('solar-crm:logout'),
   );
 
-  localStorage.clear();
-  window.location.href = '/';
+  try {
+    await unregisterStaffPushDevice();
+  } finally {
+    localStorage.clear();
+    window.location.href = '/';
+  }
 }}
           className="mt-6 w-full rounded-xl bg-red-500 px-4 py-2 text-white hover:bg-red-600"
         >
@@ -1386,7 +1393,15 @@ window.location.href =
         </button>
       </aside>
 
-            <main className="min-w-0 flex-1 px-3 pb-4 pt-20 md:p-8">{children}</main>
+            <main className="min-w-0 flex-1 px-3 pb-4 pt-20 md:p-8">
+  {user && (
+    <StaffPushManager
+      key={String(user.id)}
+    />
+  )}
+
+  {children}
+</main>
     </div>
 
     {realtimeNotification && (
