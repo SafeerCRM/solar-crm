@@ -670,14 +670,18 @@ const [
       try {
         setLoading(true);
 
-        await Promise.all([
-          fetchProject(),
-          fetchInspectionHistory(),
-        ]);
+        setProject(null);
+setInspectionHistory([]);
+
+await fetchInspectionHistory();
+await fetchProject();
       } catch (error: any) {
-        console.error(
-          error,
-        );
+  setProject(null);
+  setInspectionHistory([]);
+
+  console.error(
+    error,
+  );
 
         alert(
           error?.response?.data

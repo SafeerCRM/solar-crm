@@ -8,6 +8,7 @@ import {
 import axios from 'axios';
 import Link from 'next/link';
 import TextField from '@mui/material/TextField';
+import Autocomplete from '@mui/material/Autocomplete';
 
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL;
@@ -1606,43 +1607,90 @@ useEffect(() => {
       }}
     />
 
-    <select
-      value={
-        analyticsFilters
-          .inspectionManagerId
-      }
-      onChange={(event) =>
-        setAnalyticsFilters({
-          ...analyticsFilters,
-
-          inspectionManagerId:
-            event.target.value,
-        })
-      }
-      className="rounded-xl border p-3"
-    >
-      <option value="">
-        All Inspection Managers
-      </option>
-
-      {managerOptions.map(
-        (manager) => (
-          <option
-            key={
-              manager.inspectionManagerId ||
-              manager.inspectionManagerName
-            }
-            value={
-              manager.inspectionManagerId ||
-              ''
-            }
-          >
-            {manager.inspectionManagerName ||
-              'Unknown Manager'}
-          </option>
+  <Autocomplete
+  fullWidth
+  size="small"
+  options={[
+    {
+      id: '',
+      label: 'All Inspectors',
+    },
+    ...managerOptions
+      .filter(
+        (manager) =>
+          Number(manager.inspectionManagerId) > 0,
+      )
+      .map((manager) => ({
+        id: String(
+          manager.inspectionManagerId,
         ),
-      )}
-    </select>
+        label:
+          manager.inspectionManagerName ||
+          'Unknown Inspector',
+      }))
+      .sort((a, b) =>
+        a.label.localeCompare(b.label),
+      ),
+  ]}
+  value={
+    analyticsFilters.inspectionManagerId
+      ? {
+          id: String(
+            analyticsFilters.inspectionManagerId,
+          ),
+          label:
+            managerOptions.find(
+              (manager) =>
+                String(
+                  manager.inspectionManagerId,
+                ) ===
+                String(
+                  analyticsFilters.inspectionManagerId,
+                ),
+            )?.inspectionManagerName ||
+            'Selected Inspector',
+        }
+      : {
+          id: '',
+          label: 'All Inspectors',
+        }
+  }
+  getOptionLabel={(option) =>
+    option.label
+  }
+  isOptionEqualToValue={(option, value) =>
+    option.id === value.id
+  }
+  onChange={(_, selected) =>
+    setAnalyticsFilters((previous) => ({
+      ...previous,
+      inspectionManagerId:
+        selected?.id || '',
+    }))
+  }
+  noOptionsText="No inspectors found"
+  slotProps={{
+    listbox: {
+      style: {
+        maxHeight: 240,
+        overflowY: 'auto',
+      },
+    },
+  }}
+  renderInput={(params) => (
+    <TextField
+      {...params}
+      label="Inspector"
+      placeholder="Search inspector..."
+      sx={{
+        '& .MuiOutlinedInput-root': {
+          borderRadius: '0.75rem',
+          minHeight: '54px',
+        },
+      }}
+    />
+  )}
+/>
 
     <input
       placeholder="City"

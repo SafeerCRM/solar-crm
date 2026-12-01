@@ -810,6 +810,10 @@ export default function AppLayout({
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [user, setUser] = useState<CurrentUser | null>(null);
+  const [
+  canAccessInspection,
+  setCanAccessInspection,
+] = useState(false);
   const [reminderCount, setReminderCount] = useState(0);
   const [reminderPreview, setReminderPreview] = useState<ReminderPreviewItem[]>([]);
 const [bellOpen, setBellOpen] = useState(false);
@@ -842,6 +846,47 @@ const [
   }, []);
 
   const userRoles = user?.roles || [];
+
+  useEffect(() => {
+  if (!user || !apiBaseUrl) {
+    setCanAccessInspection(false);
+    return;
+  }
+
+  let cancelled = false;
+
+  const fetchInspectionAccess = async () => {
+    try {
+      const res = await axios.get(
+        `${apiBaseUrl}/project/inspections/access`,
+        {
+          headers: getAuthHeaders(),
+        },
+      );
+
+      if (!cancelled) {
+        setCanAccessInspection(
+          res.data?.canAccess === true,
+        );
+      }
+    } catch (error) {
+      console.error(
+        'Inspection access check failed:',
+        error,
+      );
+
+      if (!cancelled) {
+        setCanAccessInspection(false);
+      }
+    }
+  };
+
+  fetchInspectionAccess();
+
+  return () => {
+    cancelled = true;
+  };
+}, [user, pathname]);
 
   useEffect(() => {
   if (!user) return;
@@ -1282,9 +1327,23 @@ window.location.href =
 
           <nav className="space-y-3">
             {navItems.map((item) => {
-              if (item.roles && !item.roles.some((role) => userRoles.includes(role))) {
-                return null;
-              }
+  if (item.href === '/inspection') {
+    if (
+      !canAccessInspection &&
+      !item.roles.some((role) =>
+        userRoles.includes(role),
+      )
+    ) {
+      return null;
+    }
+  } else if (
+    item.roles &&
+    !item.roles.some((role) =>
+      userRoles.includes(role),
+    )
+  ) {
+    return null;
+  }
 
               return (
                 <Link
