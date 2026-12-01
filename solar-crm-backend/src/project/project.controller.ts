@@ -2500,6 +2500,15 @@ getBillingInvoiceNumberPreview(
     );
 }
 
+@Get('inspections/access')
+getInspectionAccess(
+  @CurrentUser() user: any,
+) {
+  return this.projectService.getInspectionAccess(
+    user,
+  );
+}
+
 @Get('inspections/projects')
 listInspectionProjects(
   @Query('page') page?: string,
