@@ -8,6 +8,15 @@ const config: CapacitorConfig = {
     url: 'https://solar-crm-frontend.vercel.app',
     cleartext: false,
   },
+  plugins: {
+    PushNotifications: {
+      presentationOptions: [
+        'badge',
+        'sound',
+        'alert',
+      ],
+    },
+  },
 };
 
 export default config;

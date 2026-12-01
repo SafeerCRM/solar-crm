@@ -1,0 +1,67 @@
+{
+  "project_info": {
+    "project_number": "360859612139",
+    "project_id": "aditya-solars",
+    "storage_bucket": "aditya-solars.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:360859612139:android:636341e4c256c3c3809fae",
+        "android_client_info": {
+          "package_name": "com.adityasolars.customer"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDfshhPl48zsdkvo1tFG7R8KrRlDN570yc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:360859612139:android:43797490962cdab6809fae",
+        "android_client_info": {
+          "package_name": "com.adityasolars.dealer"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDfshhPl48zsdkvo1tFG7R8KrRlDN570yc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:360859612139:android:eb69e69f0a3a77ce809fae",
+        "android_client_info": {
+          "package_name": "com.solarcrm.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDfshhPl48zsdkvo1tFG7R8KrRlDN570yc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
