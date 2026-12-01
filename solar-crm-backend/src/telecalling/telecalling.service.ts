@@ -33,6 +33,7 @@ import { createClient } from '@supabase/supabase-js';
 import { randomUUID } from 'crypto';
 import { LeadsService } from '../leads/leads.service';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
+import { StaffPushNotificationService } from '../push-notification/staff-push-notification.service';
 
 type RecycleContactFilters = {
   fromTelecallerId: number;
@@ -103,6 +104,9 @@ private readonly meetingRepository: Repository<Meeting>,
     private readonly leadsService: LeadsService,
 
     private readonly whatsappService: WhatsappService,
+
+    private readonly staffPushNotificationService:
+  StaffPushNotificationService,
 
   ) {}
 
@@ -3243,6 +3247,12 @@ if (
         Number(user.id),
         occurrenceKey,
       );
+
+      void this.staffPushNotificationService.sendMeetingManagerAssignment(
+  notificationMeeting,
+  Number(user.id),
+  occurrenceKey,
+);
     }
   } catch (error) {
     console.error(

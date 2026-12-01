@@ -38,6 +38,7 @@ import {
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { StaffMember } from '../staff/staff-member.entity';
 import { Cron } from '@nestjs/schedule';
+import { StaffPushNotificationService } from '../push-notification/staff-push-notification.service';
 
 @Injectable()
 export class MeetingService {
@@ -239,6 +240,9 @@ private readonly solarMitraReferralRepository:
   private readonly projectService: ProjectService,
 
   private readonly whatsappService: WhatsappService,
+
+  private readonly staffPushNotificationService:
+  StaffPushNotificationService,
 ) {}
 
   private getRoles(user: any): string[] {
@@ -1121,6 +1125,12 @@ if (
     currentUserId,
     `created-${meeting.id}`,
   );
+
+  void this.staffPushNotificationService.sendMeetingManagerAssignment(
+  meeting,
+  currentUserId,
+  `created-${meeting.id}`,
+);
 }
 
 return meeting;
@@ -2059,13 +2069,25 @@ async getReviewRemarks(
     assignmentChanged &&
     assignedTo !== currentUserId
   ) {
-    void this.whatsappService.sendMeetingManagerAssignment(
+    const occurrenceKey =
+  `reassigned-${previousAssignedTo}-${assignedTo}-${Date.now()}`;
+
+void this.whatsappService.sendMeetingManagerAssignment(
   {
     ...meeting,
     assignedTo,
   },
   currentUserId,
-  `reassigned-${previousAssignedTo}-${assignedTo}-${Date.now()}`,
+  occurrenceKey,
+);
+
+void this.staffPushNotificationService.sendMeetingManagerAssignment(
+  {
+    ...meeting,
+    assignedTo,
+  },
+  currentUserId,
+  occurrenceKey,
 );
   }
 
@@ -2139,11 +2161,20 @@ if (
     latestMeetingAfter &&
     Number(latestMeetingAfter.assignedTo) === assignedTo
   ) {
-    void this.whatsappService.sendMeetingManagerAssignment(
-      latestMeetingAfter,
-      currentUserId,
-      `group-reassigned-${groupId}-${previousAssignedTo}-${assignedTo}-${Date.now()}`,
-    );
+    const occurrenceKey =
+  `group-reassigned-${groupId}-${previousAssignedTo}-${assignedTo}-${Date.now()}`;
+
+void this.whatsappService.sendMeetingManagerAssignment(
+  latestMeetingAfter,
+  currentUserId,
+  occurrenceKey,
+);
+
+void this.staffPushNotificationService.sendMeetingManagerAssignment(
+  latestMeetingAfter,
+  currentUserId,
+  occurrenceKey,
+);
   }
 }
 
@@ -2545,6 +2576,12 @@ if (
     currentUserId,
     `edited-assignment-${version.id}`,
   );
+
+  void this.staffPushNotificationService.sendMeetingManagerAssignment(
+  version,
+  currentUserId,
+  `edited-assignment-${version.id}`,
+);
 }
 
 return version;

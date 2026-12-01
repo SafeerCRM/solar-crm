@@ -10,6 +10,7 @@ import {
 export enum PortalDeviceType {
   CUSTOMER = 'CUSTOMER',
   DEALER = 'DEALER',
+  STAFF = 'STAFF',
 }
 
 export enum PortalDevicePlatform {

@@ -15,6 +15,7 @@ import {
 import { WhatsappModule } from '../whatsapp/whatsapp.module';
 import { StaffMember } from '../staff/staff-member.entity';
 import { User } from '../users/user.entity';
+import { PushNotificationModule } from '../push-notification/push-notification.module';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { User } from '../users/user.entity';
 ]),
     forwardRef(() => ProjectModule),
     forwardRef(() => WhatsappModule),
+    PushNotificationModule,
   ],
   controllers: [
   MeetingController,

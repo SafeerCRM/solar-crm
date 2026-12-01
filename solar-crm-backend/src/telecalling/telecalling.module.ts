@@ -12,11 +12,13 @@ import { ContactNote } from './contact-note.entity';
 import { Meeting } from '../meeting/meeting.entity';
 import { LeadsModule } from '../leads/leads.module';
 import { WhatsappModule } from '../whatsapp/whatsapp.module';
+import { PushNotificationModule } from '../push-notification/push-notification.module';
 
 @Module({
   imports: [
     LeadsModule,
     WhatsappModule,
+    PushNotificationModule,
     TypeOrmModule.forFeature([
       CallLog,
       Meeting,
