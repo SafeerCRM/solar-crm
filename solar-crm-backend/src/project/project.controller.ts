@@ -2500,14 +2500,6 @@ getBillingInvoiceNumberPreview(
     );
 }
 
-@Roles(
-  'OWNER',
-  'INSPECTION_MANAGER',
-  'MAINTENANCE_MANAGER',
-  'CUSTOMER_MANAGER',
-  'STOCK_MANAGER',
-  'PROJECT_MANAGER',
-)
 @Get('inspections/projects')
 listInspectionProjects(
   @Query('page') page?: string,
@@ -2547,14 +2539,6 @@ inspectionState?: string,
   );
 }
 
-@Roles(
-  'OWNER',
-  'INSPECTION_MANAGER',
-  'MAINTENANCE_MANAGER',
-  'CUSTOMER_MANAGER',
-  'STOCK_MANAGER',
-  'PROJECT_MANAGER',
-)
 @Post('inspections')
 createProjectInspection(
   @Body() body: any,
@@ -2566,14 +2550,6 @@ createProjectInspection(
   );
 }
 
-@Roles(
-  'OWNER',
-  'INSPECTION_MANAGER',
-  'MAINTENANCE_MANAGER',
-  'CUSTOMER_MANAGER',
-  'STOCK_MANAGER',
-  'PROJECT_MANAGER',
-)
 @Post('inspections/:inspectionId/findings')
 saveProjectInspectionFindings(
   @Param('inspectionId')
@@ -2591,14 +2567,6 @@ saveProjectInspectionFindings(
   );
 }
 
-@Roles(
-  'OWNER',
-  'INSPECTION_MANAGER',
-  'MAINTENANCE_MANAGER',
-  'CUSTOMER_MANAGER',
-  'STOCK_MANAGER',
-  'PROJECT_MANAGER',
-)
 @Get(':projectId/inspections')
 getProjectInspectionHistory(
   @Param('projectId')
@@ -2613,14 +2581,6 @@ getProjectInspectionHistory(
   );
 }
 
-@Roles(
-  'OWNER',
-  'INSPECTION_MANAGER',
-  'MAINTENANCE_MANAGER',
-  'CUSTOMER_MANAGER',
-  'STOCK_MANAGER',
-  'PROJECT_MANAGER',
-)
 @Post(
   'inspections/:inspectionId/photos/upload',
 )
@@ -2651,14 +2611,6 @@ uploadProjectInspectionPhotos(
   );
 }
 
-@Roles(
-  'OWNER',
-  'INSPECTION_MANAGER',
-  'MAINTENANCE_MANAGER',
-  'CUSTOMER_MANAGER',
-  'STOCK_MANAGER',
-  'PROJECT_MANAGER',
-)
 @Post(
   'inspections/:inspectionId/remaining-material',
 )
@@ -2689,14 +2641,6 @@ saveProjectInspectionRemainingMaterial(
   );
 }
 
-@Roles(
-  'OWNER',
-  'INSPECTION_MANAGER',
-  'MAINTENANCE_MANAGER',
-  'CUSTOMER_MANAGER',
-  'STOCK_MANAGER',
-  'PROJECT_MANAGER',
-)
 @Get(
   'inspections/remaining-material',
 )
@@ -2739,14 +2683,6 @@ listProjectInspectionRemainingMaterials(
     );
 }
 
-@Roles(
-  'OWNER',
-  'INSPECTION_MANAGER',
-  'MAINTENANCE_MANAGER',
-  'CUSTOMER_MANAGER',
-  'STOCK_MANAGER',
-  'PROJECT_MANAGER',
-)
 @Get('inspections/analytics')
 getInspectionAnalytics(
   @Query('fromDate')
@@ -2853,14 +2789,6 @@ visitLimit:
   );
 }
 
-@Roles(
-  'OWNER',
-  'INSPECTION_MANAGER',
-  'MAINTENANCE_MANAGER',
-  'CUSTOMER_MANAGER',
-  'STOCK_MANAGER',
-  'PROJECT_MANAGER',
-)
 @Patch(
   'inspection-defects/:defectId',
 )

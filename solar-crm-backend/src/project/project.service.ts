@@ -2433,6 +2433,109 @@ private assertGlobalDocumentVaultAccess(
   }
 }
 
+private hasFullInspectionAccess(
+  user: any,
+): boolean {
+  const roles = this.getUserRoles(user);
+
+  const allowedRoles = [
+    'OWNER',
+    'INSPECTION_MANAGER',
+    'MAINTENANCE_MANAGER',
+    'CUSTOMER_MANAGER',
+    'STOCK_MANAGER',
+    'PROJECT_MANAGER',
+  ];
+
+  return roles.some((role) =>
+    allowedRoles.includes(role),
+  );
+}
+
+private getInspectionUserId(
+  user: any,
+): number {
+  const userId = Number(
+    user?.id ||
+      user?.userId ||
+      user?.sub ||
+      0,
+  );
+
+  if (
+    !Number.isInteger(userId) ||
+    userId <= 0
+  ) {
+    throw new ForbiddenException(
+      'Invalid inspection user',
+    );
+  }
+
+  return userId;
+}
+
+private async assertInspectionProjectAccess(
+  projectId: number,
+  user: any,
+) {
+  const currentUserId =
+    this.getInspectionUserId(user);
+
+  const project =
+    await this.projectRepository.findOne({
+      where: {
+        id: projectId,
+        isHidden: false,
+      } as any,
+    });
+
+  if (!project) {
+    throw new NotFoundException(
+      'Project not found',
+    );
+  }
+
+  if (
+    !this.hasFullInspectionAccess(user) &&
+    Number(project.projectOwnerId) !==
+      currentUserId
+  ) {
+    throw new ForbiddenException(
+      'You can only access inspections for your own projects',
+    );
+  }
+
+  return project;
+}
+
+async getInspectionAccess(user: any) {
+  const userId =
+    this.getInspectionUserId(user);
+
+  const hasFullAccess =
+    this.hasFullInspectionAccess(user);
+
+  if (hasFullAccess) {
+    return {
+      canAccess: true,
+      hasFullAccess: true,
+    };
+  }
+
+  const ownedProjectCount =
+    await this.projectRepository.count({
+      where: {
+        projectOwnerId: userId,
+        isHidden: false,
+      } as any,
+    });
+
+  return {
+    canAccess: ownedProjectCount > 0,
+    hasFullAccess: false,
+  };
+}
+
 private assertInspectionViewAccess(
   user: any,
 ) {
@@ -68250,9 +68353,7 @@ async listInspectionProjects(
   query: any = {},
   user?: any,
 ) {
-  this.assertInspectionViewAccess(
-    user,
-  );
+  this.getInspectionUserId(user);
 
   const page = Math.max(
     Number(query?.page || 1),
@@ -68276,6 +68377,16 @@ async listInspectionProjects(
       .where(
         'COALESCE(project.isHidden, false) = false',
       );
+
+      if (!this.hasFullInspectionAccess(user)) {
+  qb.andWhere(
+    'project.projectOwnerId = :inspectionOwnerId',
+    {
+      inspectionOwnerId:
+        this.getInspectionUserId(user),
+    },
+  );
+}
 
   if (query?.search) {
     const search =
@@ -68688,9 +68799,6 @@ async createProjectInspection(
   body: any,
   user: any,
 ) {
-  this.assertInspectionManageAccess(
-    user,
-  );
 
   const projectId =
     Number(
@@ -68703,20 +68811,11 @@ async createProjectInspection(
     );
   }
 
-  const project =
-    await this.projectRepository
-      .findOne({
-        where: {
-          id: projectId,
-          isHidden: false,
-        } as any,
-      });
-
-  if (!project) {
-    throw new NotFoundException(
-      'Project not found',
-    );
-  }
+ const project =
+  await this.assertInspectionProjectAccess(
+    projectId,
+    user,
+  );
 
   const userId =
     Number(
@@ -68943,9 +69042,6 @@ async saveProjectInspectionDefects(
   body: any,
   user: any,
 ) {
-  this.assertInspectionManageAccess(
-    user,
-  );
 
   const inspection =
     await this
@@ -68962,6 +69058,11 @@ async saveProjectInspectionDefects(
       'Inspection not found',
     );
   }
+
+  await this.assertInspectionProjectAccess(
+  Number(inspection.projectId),
+  user,
+);
 
   const findings =
     Array.isArray(
@@ -69166,9 +69267,10 @@ async getProjectInspectionHistory(
   projectId: number,
   user: any,
 ) {
-  this.assertInspectionViewAccess(
-    user,
-  );
+  await this.assertInspectionProjectAccess(
+  projectId,
+  user,
+);
 
   const project =
     await this.projectRepository
@@ -69304,9 +69406,6 @@ async uploadProjectInspectionPhotos(
   files: any[],
   user: any,
 ) {
-  this.assertInspectionManageAccess(
-    user,
-  );
 
   const inspection =
     await this
@@ -69323,6 +69422,11 @@ async uploadProjectInspectionPhotos(
       'Inspection not found',
     );
   }
+
+  await this.assertInspectionProjectAccess(
+  Number(inspection.projectId),
+  user,
+);
 
   if (
     !Array.isArray(files) ||
@@ -69583,9 +69687,6 @@ async saveProjectInspectionRemainingMaterial(
   files: any[],
   user: any,
 ) {
-  this.assertInspectionManageAccess(
-    user,
-  );
 
   const inspection =
     await this
@@ -69602,6 +69703,11 @@ async saveProjectInspectionRemainingMaterial(
       'Inspection not found',
     );
   }
+
+  await this.assertInspectionProjectAccess(
+  Number(inspection.projectId),
+  user,
+);
 
   const notes =
     String(
@@ -69819,9 +69925,7 @@ async listProjectInspectionRemainingMaterials(
   query: any = {},
   user?: any,
 ) {
-  this.assertInspectionViewAccess(
-    user,
-  );
+ this.getInspectionUserId(user);
 
   const page = Math.max(
     Number(query?.page || 1),
@@ -69863,6 +69967,16 @@ async listProjectInspectionRemainingMaterials(
       .andWhere(
         `COALESCE(project."isHidden", false) = false`,
       );
+
+      if (!this.hasFullInspectionAccess(user)) {
+  qb.andWhere(
+    'project.projectOwnerId = :inspectionOwnerId',
+    {
+      inspectionOwnerId:
+        this.getInspectionUserId(user),
+    },
+  );
+}
 
   if (query?.search) {
     const search =
@@ -70096,7 +70210,7 @@ async getInspectionAnalytics(
   query: any = {},
   user?: any,
 ) {
-  this.assertInspectionViewAccess(user);
+  this.getInspectionUserId(user);
 
   const visitPage =
   Math.max(
@@ -70123,6 +70237,28 @@ const visitLimit =
     this.projectInspectionRepository
       .createQueryBuilder('inspection')
       .where('inspection.isHidden = false');
+
+      if (!this.hasFullInspectionAccess(user)) {
+  const ownedProjectsQb =
+    this.projectRepository
+      .createQueryBuilder('ownedProject')
+      .select('ownedProject.id')
+      .where(
+        'ownedProject.projectOwnerId = :inspectionOwnerId',
+        {
+          inspectionOwnerId:
+            this.getInspectionUserId(user),
+        },
+      )
+      .andWhere(
+        'COALESCE(ownedProject.isHidden, false) = false',
+      );
+
+  inspectionQb.andWhere(
+    `inspection.projectId IN (${ownedProjectsQb.getQuery()})`,
+    ownedProjectsQb.getParameters(),
+  );
+}
 
   if (query?.fromDate) {
     const fromDate =
@@ -70691,9 +70827,6 @@ async updateInspectionDefect(
   body: any,
   user: any,
 ) {
-  this.assertInspectionManageAccess(
-    user,
-  );
 
   const defect =
     await this
@@ -70709,6 +70842,11 @@ async updateInspectionDefect(
       'Inspection defect not found',
     );
   }
+
+  await this.assertInspectionProjectAccess(
+  Number(defect.projectId),
+  user,
+);
 
   if (body?.qualityStatus) {
     const qualityStatus =
