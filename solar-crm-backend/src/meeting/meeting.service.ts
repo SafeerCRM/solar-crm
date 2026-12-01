@@ -1107,11 +1107,23 @@ solarMiterPhone: this.isSolarFranchise(user)
       meeting = (await this.meetingRepository.save(meeting)) as Meeting;
     }
 
-    await this.syncSolarMitraMeetingLink(
-  meeting,
-);
+    await this.syncSolarMitraMeetingLink(meeting);
 
-    return meeting;
+// Notify the assigned Meeting Manager after
+// successful meeting creation.
+if (
+  meeting.status === MeetingStatus.SCHEDULED &&
+  Number(meeting.assignedTo || 0) > 0 &&
+  Number(meeting.assignedTo) !== currentUserId
+) {
+  void this.whatsappService.sendMeetingManagerAssignment(
+    meeting,
+    currentUserId,
+    `created-${meeting.id}`,
+  );
+}
+
+return meeting;
   }
 
   private buildMeetingListQuery(
@@ -2029,42 +2041,119 @@ async getReviewRemarks(
   const scope = body.scope === 'single' ? 'single' : 'group';
 
   if (scope === 'single') {
-    await this.meetingRepository.update(meeting.id, {
-      assignedTo,
-      assignedToName,
-      updatedBy: currentUserId,
-      updatedByName: currentUserName,
-    });
+  const previousAssignedTo = Number(
+    meeting.assignedTo || 0,
+  );
 
-    return {
-      message: 'Meeting reassigned successfully',
-      scope,
-      assignedTo,
-      assignedToName,
-    };
+  const assignmentChanged =
+    previousAssignedTo !== assignedTo;
+
+  await this.meetingRepository.update(meeting.id, {
+    assignedTo,
+    assignedToName,
+    updatedBy: currentUserId,
+    updatedByName: currentUserName,
+  });
+
+  if (
+    assignmentChanged &&
+    assignedTo !== currentUserId
+  ) {
+    void this.whatsappService.sendMeetingManagerAssignment(
+  {
+    ...meeting,
+    assignedTo,
+  },
+  currentUserId,
+  `reassigned-${previousAssignedTo}-${assignedTo}-${Date.now()}`,
+);
   }
 
-  const groupId = meeting.meetingGroupId || meeting.id;
-
-  await this.meetingRepository
-    .createQueryBuilder()
-    .update(Meeting)
-    .set({
-      assignedTo,
-      assignedToName,
-      updatedBy: currentUserId,
-      updatedByName: currentUserName,
-    })
-    .where('meetingGroupId = :groupId OR id = :groupId', { groupId })
-    .execute();
-
   return {
-    message: 'Meeting group reassigned successfully',
+    message: 'Meeting reassigned successfully',
     scope,
-    groupId,
     assignedTo,
     assignedToName,
   };
+}
+
+ const groupId = meeting.meetingGroupId || meeting.id;
+
+// Capture the latest meeting before group reassignment.
+const latestMeetingBefore =
+  await this.meetingRepository.findOne({
+    where: [
+      { meetingGroupId: groupId },
+      { id: groupId },
+    ],
+    order: {
+      updatedAt: 'DESC',
+      createdAt: 'DESC',
+      id: 'DESC',
+    },
+  });
+
+const previousAssignedTo = Number(
+  latestMeetingBefore?.assignedTo || 0,
+);
+
+const assignmentChanged =
+  !!latestMeetingBefore &&
+  previousAssignedTo !== assignedTo;
+
+// Preserve existing group reassignment behaviour.
+await this.meetingRepository
+  .createQueryBuilder()
+  .update(Meeting)
+  .set({
+    assignedTo,
+    assignedToName,
+    updatedBy: currentUserId,
+    updatedByName: currentUserName,
+  })
+  .where(
+    'meetingGroupId = :groupId OR id = :groupId',
+    { groupId },
+  )
+  .execute();
+
+// Notify only once for the meeting group.
+if (
+  assignmentChanged &&
+  assignedTo !== currentUserId
+) {
+  const latestMeetingAfter =
+    await this.meetingRepository.findOne({
+      where: [
+        { meetingGroupId: groupId },
+        { id: groupId },
+      ],
+      order: {
+        updatedAt: 'DESC',
+        createdAt: 'DESC',
+        id: 'DESC',
+      },
+    }).catch(() => null);
+
+  if (
+    latestMeetingAfter &&
+    Number(latestMeetingAfter.assignedTo) === assignedTo
+  ) {
+    void this.whatsappService.sendMeetingManagerAssignment(
+      latestMeetingAfter,
+      currentUserId,
+      `group-reassigned-${groupId}-${previousAssignedTo}-${assignedTo}-${Date.now()}`,
+    );
+  }
+}
+
+return {
+  message: 'Meeting group reassigned successfully',
+  scope,
+  groupId,
+  assignedTo,
+  assignedToName,
+};
 }
 
 async bulkReassignMeetings(
@@ -2436,7 +2525,29 @@ const currentUserId = this.getCurrentUserId(user);
       user,
     );
 
-    return version;
+    // Notify the new Meeting Manager only when
+// the assigned manager has genuinely changed.
+const previousAssignedTo = Number(
+  existingMeeting.assignedTo || 0,
+);
+
+const newAssignedTo = Number(
+  version.assignedTo || 0,
+);
+
+if (
+  newAssignedTo > 0 &&
+  newAssignedTo !== previousAssignedTo &&
+  newAssignedTo !== currentUserId
+) {
+  void this.whatsappService.sendMeetingManagerAssignment(
+    version,
+    currentUserId,
+    `edited-assignment-${version.id}`,
+  );
+}
+
+return version;
   }
 
   private async syncSolarMitraMeetingLink(

@@ -11,10 +11,12 @@ import { ContactCallHistory } from './contact-call-history.entity';
 import { ContactNote } from './contact-note.entity';
 import { Meeting } from '../meeting/meeting.entity';
 import { LeadsModule } from '../leads/leads.module';
+import { WhatsappModule } from '../whatsapp/whatsapp.module';
 
 @Module({
   imports: [
     LeadsModule,
+    WhatsappModule,
     TypeOrmModule.forFeature([
       CallLog,
       Meeting,

@@ -9,6 +9,7 @@ import { WhatsappAutomationAudit } from './whatsapp-automation-audit.entity';
 import { ProjectCustomerConfirmation } from '../project/project-customer-confirmation.entity';
 import { ProjectCustomerConfirmationHistory } from '../project/project-customer-confirmation-history.entity';
 import { ProjectExecutionActivity } from '../project/project-execution-activity.entity';
+import { User } from '../users/user.entity';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { ProjectExecutionActivity } from '../project/project-execution-activity.
   WhatsappMessage,
   WhatsappAutomation,
   WhatsappAutomationAudit,
+  User,
     ProjectCustomerConfirmation,
   ProjectCustomerConfirmationHistory,
   ProjectExecutionActivity,

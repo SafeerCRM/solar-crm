@@ -7,6 +7,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
+import { User, UserRole } from '../users/user.entity';
 
 import {
   ProjectExecutionActivity,
@@ -154,6 +155,19 @@ export class WhatsappService
       'Remind the customer before a scheduled meeting or site visit.',
   },
   {
+  automationKey: 'MEETING_MANAGER_ASSIGNMENT',
+  name: 'Meeting Manager Assignment',
+  triggerType: WhatsappAutomationTriggerType.EVENT,
+  recipientType: WhatsappRecipientType.STAFF,
+  templateName: 'meeting_manager_assignment_hi',
+  templateLanguage: 'hi',
+  triggerOffsetMinutes: null,
+  repeatAfterMinutes: null,
+  maxRepeatCount: null,
+  description:
+    'Notify the assigned meeting manager when a meeting is newly assigned or reassigned.',
+},
+  {
   automationKey: 'CUSTOMER_PAYMENT_RECEIVED',
   name: 'Customer Payment Received',
   triggerType: WhatsappAutomationTriggerType.EVENT,
@@ -256,6 +270,9 @@ private readonly testPhoneNumberId =
   @InjectRepository(WhatsappAutomation)
   private readonly automationRepository: Repository<WhatsappAutomation>,
 
+  @InjectRepository(User)
+private readonly userRepository: Repository<User>,
+
   @InjectRepository(ProjectCustomerConfirmation)
 private readonly projectCustomerConfirmationRepository:
   Repository<ProjectCustomerConfirmation>,
@@ -267,6 +284,287 @@ private readonly projectCustomerConfirmationHistoryRepository:
 
 async onModuleInit() {
   await this.ensureDefaultAutomations();
+}
+
+async sendMeetingManagerAssignment(
+  meeting: {
+    id: number;
+    assignedTo?: number | null;
+    customerName?: string | null;
+    mobile?: string | null;
+    address?: string | null;
+    gpsAddress?: string | null;
+    scheduledAt?: Date | string | null;
+    meetingRating?: number | null;
+    meetingCategory?: string | null;
+    notes?: string | null;
+  },
+  actorUserId: number,
+  occurrenceKey: string,
+) {
+  try {
+    const meetingId = Number(meeting.id);
+    const managerId = Number(meeting.assignedTo || 0);
+
+    if (
+      !Number.isInteger(meetingId) ||
+      meetingId <= 0 ||
+      !Number.isInteger(managerId) ||
+      managerId <= 0
+    ) {
+      return {
+        sent: false,
+        reason: 'INVALID_MEETING_ASSIGNMENT',
+      };
+    }
+
+    if (
+      String(meeting.meetingCategory || '')
+        .trim()
+        .toUpperCase() === 'SOLARMITER'
+    ) {
+      return {
+        sent: false,
+        reason: 'SOLAR_MITRA_MEETING_EXCLUDED',
+      };
+    }
+
+    if (managerId === Number(actorUserId)) {
+      return {
+        sent: false,
+        reason: 'SELF_ASSIGNMENT',
+      };
+    }
+
+    const automation = await this.getAutomation(
+      'MEETING_MANAGER_ASSIGNMENT',
+    );
+
+    if (!automation?.isEnabled) {
+      return {
+        sent: false,
+        reason: 'AUTOMATION_DISABLED',
+      };
+    }
+
+    const manager = await this.userRepository.findOne({
+      where: {
+        id: managerId,
+        isHidden: false,
+      },
+      select: [
+        'id',
+        'name',
+        'roles',
+        'mobileNumber',
+        'isHidden',
+      ],
+    });
+
+    if (
+      !manager ||
+      !manager.roles?.includes(UserRole.MEETING_MANAGER)
+    ) {
+      return {
+        sent: false,
+        reason: 'INVALID_MEETING_MANAGER',
+      };
+    }
+
+    const rawMobile = String(
+      manager.mobileNumber || '',
+    ).trim();
+
+    if (!/^[6-9]\d{9}$/.test(rawMobile)) {
+      console.warn(
+        `[MEETING_MANAGER_ASSIGNMENT] Skipped meeting ${meetingId}: invalid or missing mobile for user ${managerId}`,
+      );
+
+      return {
+        sent: false,
+        reason: 'MANAGER_MOBILE_INVALID_OR_MISSING',
+      };
+    }
+
+    const recipientPhone =
+      this.normalizePhone(rawMobile);
+
+    const cleanText = (
+      value: unknown,
+      fallback: string,
+    ): string => {
+      return (
+        String(value ?? '')
+          .replace(/\s+/g, ' ')
+          .trim() || fallback
+      );
+    };
+
+    const scheduledAt = meeting.scheduledAt
+      ? new Date(meeting.scheduledAt)
+      : null;
+
+    if (
+      !scheduledAt ||
+      Number.isNaN(scheduledAt.getTime())
+    ) {
+      console.warn(
+        `[MEETING_MANAGER_ASSIGNMENT] Skipped meeting ${meetingId}: invalid scheduled date`,
+      );
+
+      return {
+        sent: false,
+        reason: 'INVALID_MEETING_SCHEDULE',
+      };
+    }
+
+    const meetingDate =
+      new Intl.DateTimeFormat('hi-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'long',
+        year: 'numeric',
+      }).format(scheduledAt);
+
+    const meetingTime =
+      new Intl.DateTimeFormat('hi-IN', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      }).format(scheduledAt);
+
+    const rating = Number(meeting.meetingRating);
+
+    const ratingText =
+      Number.isInteger(rating) &&
+      rating >= 1 &&
+      rating <= 10
+        ? `${rating}/10`
+        : 'रेटिंग उपलब्ध नहीं';
+
+    const managerName = cleanText(
+      manager.name,
+      'मीटिंग मैनेजर',
+    );
+
+    const customerName = cleanText(
+      meeting.customerName,
+      'नाम उपलब्ध नहीं',
+    );
+
+    const customerMobile = cleanText(
+      meeting.mobile,
+      'मोबाइल नंबर उपलब्ध नहीं',
+    );
+
+    const customerAddress = cleanText(
+      meeting.address,
+      cleanText(
+        meeting.gpsAddress,
+        'पता उपलब्ध नहीं',
+      ),
+    );
+
+    const fullNotes = cleanText(
+  meeting.notes,
+  'नोट्स उपलब्ध नहीं',
+);
+
+const notesCharacters = Array.from(fullNotes);
+
+const notes =
+  notesCharacters.length > 300
+    ? `${notesCharacters.slice(0, 297).join('')}...`
+    : fullNotes;
+
+    const result = await this.executeAutomation({
+      automationKey: 'MEETING_MANAGER_ASSIGNMENT',
+
+      recipientPhone,
+      recipientName: managerName,
+
+      referenceType: 'MEETING',
+      referenceId: meetingId,
+
+      occurrenceKey,
+
+      components: [
+        {
+          type: 'body',
+          parameters: [
+            {
+              type: 'text',
+              text: managerName,
+            },
+            {
+              type: 'text',
+              text: String(meetingId),
+            },
+            {
+              type: 'text',
+              text: customerName,
+            },
+            {
+              type: 'text',
+              text: customerMobile,
+            },
+            {
+              type: 'text',
+              text: customerAddress,
+            },
+            {
+              type: 'text',
+              text: meetingDate,
+            },
+            {
+              type: 'text',
+              text: meetingTime,
+            },
+            {
+              type: 'text',
+              text: ratingText,
+            },
+            {
+              type: 'text',
+              text: notes,
+            },
+          ],
+        },
+        {
+          type: 'button',
+          sub_type: 'url',
+          index: '0',
+          parameters: [
+            {
+              type: 'text',
+              text: String(meetingId),
+            },
+          ],
+        },
+      ],
+    });
+
+    if (!result.sent) {
+      console.log(
+        `[MEETING_MANAGER_ASSIGNMENT] Meeting ${meetingId}, user ${managerId}: ${result.reason}`,
+      );
+    }
+
+    return result;
+  } catch (error: any) {
+    console.error(
+      `[MEETING_MANAGER_ASSIGNMENT] Failed for meeting ${meeting?.id}:`,
+      error?.response?.data ||
+        error?.message ||
+        error,
+    );
+
+    return {
+      sent: false,
+      reason: 'WHATSAPP_ASSIGNMENT_FAILED',
+    };
+  }
 }
 
 async getAutomationManagementMessages(query: {

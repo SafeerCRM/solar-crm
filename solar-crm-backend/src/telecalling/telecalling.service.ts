@@ -32,6 +32,7 @@ import { Cron } from '@nestjs/schedule';
 import { createClient } from '@supabase/supabase-js';
 import { randomUUID } from 'crypto';
 import { LeadsService } from '../leads/leads.service';
+import { WhatsappService } from '../whatsapp/whatsapp.service';
 
 type RecycleContactFilters = {
   fromTelecallerId: number;
@@ -100,6 +101,8 @@ private readonly meetingRepository: Repository<Meeting>,
     private readonly contactNoteRepository: Repository<ContactNote>,
 
     private readonly leadsService: LeadsService,
+
+    private readonly whatsappService: WhatsappService,
 
   ) {}
 
@@ -2907,7 +2910,8 @@ await contactRepository.save(contact);
     normalizedMeetingRating = meetingRating;
   }
 
-  return this.contactRepository.manager.transaction(
+  const transactionResult =
+  await this.contactRepository.manager.transaction(
   async (manager) => {
     const contactRepository = manager.getRepository(
       this.contactRepository.target,
@@ -3097,7 +3101,19 @@ const finalMeetingNotes = latestContext
 
 
 
-    if (existingMeeting) {
+    let notificationMeetingId: number | null = null;
+
+const previousAssignedTo = Number(
+  existingMeeting?.assignedTo || 0,
+);
+
+const assignmentChanged =
+  !existingMeeting ||
+  previousAssignedTo !== Number(meetingManager.id);
+
+if (existingMeeting) {
+    notificationMeetingId = existingMeeting.id;
+
     await meetingRepository.update(existingMeeting.id, {
       ...(
         normalizedMeetingRating !== undefined &&
@@ -3117,7 +3133,7 @@ const finalMeetingNotes = latestContext
       scheduledAt: new Date(),
     } as any);
     } else {
-    await meetingRepository.save({
+    const savedMeeting = await meetingRepository.save({
       lead: { id: lead.id },
 
       meetingRating:
@@ -3142,9 +3158,11 @@ const finalMeetingNotes = latestContext
       status: 'SCHEDULED',
       notes: `Converted from telecalling contact by ${user.name}\n\nLatest Context:\n${finalMeetingNotes}`,
       scheduledAt: new Date(),
-      createdBy: user.id,
+            createdBy: user.id,
       createdByName: user.name,
     } as any);
+
+    notificationMeetingId = savedMeeting.id;
   }
 
   const nextStage = this.isStageProgressionValid(
@@ -3178,15 +3196,64 @@ const finalMeetingNotes = latestContext
 );
 
      return {
-      message: existingMeeting
-        ? 'Meeting reassigned successfully'
-        : 'Contact converted to meeting successfully',
-      meetingManagerId: meetingManager.id,
-      meetingManagerName: meetingManager.name,
-      leadId: lead.id,
-    };
+  response: {
+    message: existingMeeting
+      ? 'Meeting reassigned successfully'
+      : 'Contact converted to meeting successfully',
+    meetingManagerId: meetingManager.id,
+    meetingManagerName: meetingManager.name,
+    leadId: lead.id,
+  },
+
+  notificationMeetingId,
+  assignmentChanged,
+  previousAssignedTo,
+  isNewMeeting: !existingMeeting,
+};
   },
 );
+
+// The database transaction has successfully committed.
+if (
+  transactionResult.assignmentChanged &&
+  transactionResult.notificationMeetingId &&
+  Number(transactionResult.response.meetingManagerId) !==
+    Number(user.id)
+) {
+  try {
+    const notificationMeeting =
+      await this.meetingRepository.findOne({
+        where: {
+          id: transactionResult.notificationMeetingId,
+        },
+      });
+
+    if (
+      notificationMeeting &&
+      Number(notificationMeeting.assignedTo) ===
+        Number(transactionResult.response.meetingManagerId)
+    ) {
+      const occurrenceKey =
+        transactionResult.isNewMeeting
+          ? `created-${notificationMeeting.id}`
+          : `telecalling-reassigned-${transactionResult.previousAssignedTo}-${notificationMeeting.assignedTo}-${randomUUID()}`;
+
+      void this.whatsappService.sendMeetingManagerAssignment(
+        notificationMeeting,
+        Number(user.id),
+        occurrenceKey,
+      );
+    }
+  } catch (error) {
+    console.error(
+      '[MEETING_MANAGER_ASSIGNMENT] Telecalling notification preparation failed:',
+      error,
+    );
+  }
+}
+
+// Preserve the original API response.
+return transactionResult.response;
 }
 
 private validateStorageAssignmentAccess(user: any) {
