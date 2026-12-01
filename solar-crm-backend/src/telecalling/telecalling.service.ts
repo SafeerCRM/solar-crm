@@ -4781,6 +4781,13 @@ if (
   timeZone: 'Asia/Kolkata',
 })
 async cleanupArchivedTelecallingRecordings() {
+
+  if (
+  process.env.TELECALLING_RECORDING_CLEANUP_ENABLED !== 'true'
+) {
+  return;
+}
+
   if (
     process.env.TELECALLING_CONTACT_CLEANUP_ENABLED !== 'true' ||
     process.env.TELECALLING_CONTACT_CLEANUP_DRY_RUN !== 'false'
