@@ -12,7 +12,7 @@ import BirthdayPopupManager from '@/components/BirthdayPopupManager';
 import StaffPushManager, {
   unregisterStaffPushDevice,
 } from '@/components/StaffPushManager';
-
+import StaffAppUpdateNotice from '@/components/StaffAppUpdateNotice';
 
 const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL;
 
@@ -1393,12 +1393,14 @@ window.location.href =
         </button>
       </aside>
 
-            <main className="min-w-0 flex-1 px-3 pb-4 pt-20 md:p-8">
+  <main className="min-w-0 flex-1 px-3 pb-4 pt-20 md:p-8">
   {user && (
     <StaffPushManager
       key={String(user.id)}
     />
   )}
+
+  {user && <StaffAppUpdateNotice />}
 
   {children}
 </main>
