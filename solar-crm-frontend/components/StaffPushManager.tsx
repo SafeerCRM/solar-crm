@@ -313,13 +313,14 @@ export default function StaffPushManager() {
                 action.notification.data || {};
 
               if (
-                data.relatedEntityType !==
-                  'MEETING' ||
-                data.eventType !==
-                  'MEETING_MANAGER_ASSIGNMENT'
-              ) {
-                return;
-              }
+  data.relatedEntityType !== 'MEETING' ||
+  ![
+    'MEETING_MANAGER_ASSIGNMENT',
+    'MEETING_FOLLOWUP_REMINDER',
+  ].includes(data.eventType)
+) {
+  return;
+}
 
               try {
                 const storedUser =
@@ -346,6 +347,9 @@ export default function StaffPushManager() {
                     data.relatedEntityId,
                   );
 
+                  const followUpId =
+  Number(data.followUpId || 0);
+
                 if (
                   !currentUserId ||
                   currentUserId !==
@@ -358,8 +362,25 @@ export default function StaffPushManager() {
                   return;
                 }
 
-                window.location.href =
-                  `/meeting/${meetingId}`;
+                if (
+  data.eventType ===
+  'MEETING_FOLLOWUP_REMINDER'
+) {
+  if (
+    !Number.isInteger(followUpId) ||
+    followUpId <= 0
+  ) {
+    return;
+  }
+
+  window.location.href =
+    `/followup/${followUpId}`;
+
+  return;
+}
+
+window.location.href =
+  `/meeting/${meetingId}`;
               } catch {
                 console.warn(
                   'Unable to open meeting notification',
