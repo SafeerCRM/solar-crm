@@ -742,10 +742,33 @@ await fetchFollowups(1);
     }
   };
 
-  const getUserName = (id?: number) => {
-    const found = users.find((u) => u.id === id);
-    return found ? `${found.name} (${found.id})` : 'Unassigned';
-  };
+ const getUserName = (id?: number | null) => {
+  const assignedUserId = Number(id || 0);
+
+  if (
+    !Number.isInteger(assignedUserId) ||
+    assignedUserId <= 0
+  ) {
+    return 'Unassigned';
+  }
+
+  if (
+    user &&
+    Number(user.id) === assignedUserId
+  ) {
+    return `${user.name} (${assignedUserId})`;
+  }
+
+  const found = users.find(
+    (u) => Number(u.id) === assignedUserId,
+  );
+
+  if (found) {
+    return `${found.name} (${found.id})`;
+  }
+
+  return `User #${assignedUserId}`;
+};
 
   const formatDate = (date: string) => {
     return new Date(date).toLocaleString();
