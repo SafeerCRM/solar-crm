@@ -2925,9 +2925,6 @@ await contactRepository.save(contact);
       this.contactNoteRepository.target,
     );
 
-    const leadRepository = manager.getRepository(
-      this.leadRepository.target,
-    );
 
     const meetingRepository = manager.getRepository(
       this.meetingRepository.target,
@@ -2982,128 +2979,60 @@ if (!cleanNote) {
 
   const normalizedPhone = this.normalizePhone(contact.phone);
 
+  if (!/^\d{10}$/.test(normalizedPhone)) {
+  throw new BadRequestException(
+    'A valid customer mobile number is required',
+  );
+}
+
+await manager.query(
+  `SELECT pg_advisory_xact_lock(
+    hashtext($1::text)::bigint
+  )`,
+  [`telecalling-meeting:${normalizedPhone}`],
+);
+
   const latestContext = await this.getLatestContactContext(contact.id);
 const finalMeetingNotes = latestContext
   ? `${latestContext}\n${cleanNote}`
   : cleanNote;
 
-  let lead = await leadRepository
-  .createQueryBuilder('lead')
+  const existingMeeting = await meetingRepository
+  .createQueryBuilder('meeting')
   .where(
-    `RIGHT(
-      REGEXP_REPLACE(
-        COALESCE(lead.phone, ''),
-        '[^0-9]',
-        '',
-        'g'
-      ),
-      10
-    ) = :phone`,
-    { phone: normalizedPhone },
+    `
+      RIGHT(
+        REGEXP_REPLACE(
+          COALESCE(meeting.mobile, ''),
+          '[^0-9]',
+          '',
+          'g'
+        ),
+        10
+      ) = :normalizedMobile
+    `,
+    {
+      normalizedMobile: normalizedPhone,
+    },
   )
-  .orderBy('lead.id', 'ASC')
+  .orderBy('meeting.updatedAt', 'DESC')
+  .addOrderBy('meeting.createdAt', 'DESC')
+  .addOrderBy('meeting.id', 'DESC')
   .getOne();
 
-  if (!lead) {
-  const newLeadData: Partial<Lead> = {
-    name: contact.name,
-    phone: normalizedPhone,
-    city: contact.city || '',
-    address:
-      contact.address ||
-      contact.location ||
-      contact.city ||
-      '',
-    source: 'TELECALLING',
-    assignedTo: meetingManager.id,
-    createdBy: user.id,
-    createdByName: user.name,
-    originTelecallerId: contact.assignedTo,
-    originTelecallerName:
-      contact.assignedToName ||
-      `User ${contact.assignedTo || ''}`,
-    status: LeadStatus.NEW,
-  };
-
-  try {
-    lead =
-  await this.leadsService
-    .createLeadWithDuplicateProtection(
-      newLeadData,
-      undefined,
-      undefined,
-      manager,
-    );
-  } catch (error) {
-    /*
-     * Another request may have created this Lead
-     * after our initial lookup.
-     *
-     * Only recover from the known duplicate-phone
-     * conflict. Other errors must propagate.
-     */
-    if (
-      !(error instanceof BadRequestException) ||
-      error.message !==
-        'Lead with this number already exists.'
-    ) {
-      throw error;
-    }
-
-    lead = await leadRepository
-  .createQueryBuilder('lead')
-      .where(
-        `RIGHT(
-          REGEXP_REPLACE(
-            COALESCE(lead.phone, ''),
-            '[^0-9]',
-            '',
-            'g'
-          ),
-          10
-        ) = :phone`,
-        { phone: normalizedPhone },
-      )
-      .orderBy('lead.id', 'ASC')
-      .getOne();
-
-    if (!lead) {
-      throw error;
-    }
-  }
-} else {
-    const updatedLeadRemarks = lead.remarks
-      ? `${lead.remarks}\nMeeting reassigned by ${user.name}`
-      : `Meeting reassigned by ${user.name}`;
-
-    await leadRepository.update(lead.id, {
-      assignedTo: meetingManager.id,
-      originTelecallerId: lead.originTelecallerId || contact.assignedTo,
-      originTelecallerName:
-        lead.originTelecallerName ||
-        contact.assignedToName ||
-        `User ${contact.assignedTo || ''}`,
-      remarks: updatedLeadRemarks,
-    } as any);
-
-    lead.assignedTo = meetingManager.id;
-    lead.remarks = updatedLeadRemarks;
-  }
-
-  if (!lead) {
-    throw new BadRequestException('Unable to create or load lead');
-  }
-
-   const existingMeeting = await meetingRepository
-    .createQueryBuilder('meeting')
-    .leftJoinAndSelect('meeting.lead', 'lead')
-    .where('lead.id = :leadId', { leadId: lead.id })
-    .orderBy('meeting.updatedAt', 'DESC')
-    .addOrderBy('meeting.createdAt', 'DESC')
-    .addOrderBy('meeting.id', 'DESC')
-    .getOne();
-
-
+  if (
+  existingMeeting &&
+  (
+    existingMeeting.convertToProject ||
+    ['COMPLETED', 'CONVERTED_TO_PROJECT'].includes(
+      String(existingMeeting.status),
+    )
+  )
+) {
+  throw new BadRequestException(
+    `Meeting ID ${existingMeeting.id} is already completed or converted to a project. Please open the existing meeting.`,
+  );
+}
 
     let notificationMeetingId: number | null = null;
 
@@ -3138,7 +3067,7 @@ if (existingMeeting) {
     } as any);
     } else {
     const savedMeeting = await meetingRepository.save({
-      lead: { id: lead.id },
+     leadId: null,
 
       meetingRating:
         normalizedMeetingRating ?? null,
@@ -3206,7 +3135,8 @@ if (existingMeeting) {
       : 'Contact converted to meeting successfully',
     meetingManagerId: meetingManager.id,
     meetingManagerName: meetingManager.name,
-    leadId: lead.id,
+    leadId: existingMeeting?.leadId ?? null,
+meetingId: notificationMeetingId,
   },
 
   notificationMeetingId,
