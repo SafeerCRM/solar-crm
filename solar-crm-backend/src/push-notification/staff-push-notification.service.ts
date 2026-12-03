@@ -324,20 +324,49 @@ private readonly deliveryRepository:
         'messaging/invalid-registration-token'
     ) {
       try {
-        await this.deviceTokenRepository.update(
-          {
-            id: device.id,
-            portalType: PortalDeviceType.STAFF,
-            portalUserId: managerId,
-            fcmToken: device.fcmToken,
-            lastRegisteredAt:
-              device.lastRegisteredAt ??
-              undefined,
-          },
-          {
-            isActive: false,
-          },
-        );
+        const deactivateQuery =
+  this.deviceTokenRepository
+    .createQueryBuilder()
+    .update(PortalDeviceToken)
+    .set({
+      isActive: false,
+    })
+    .where('id = :id', {
+      id: device.id,
+    })
+    .andWhere('"portalType" = :portalType', {
+      portalType: PortalDeviceType.STAFF,
+    })
+    .andWhere('"portalUserId" = :managerId', {
+      managerId,
+    })
+    .andWhere('"fcmToken" = :fcmToken', {
+      fcmToken: device.fcmToken,
+    })
+    .andWhere('"isActive" = true');
+
+if (device.lastRegisteredAt) {
+  const registeredAt = device.lastRegisteredAt
+    .toISOString()
+    .slice(0, 23)
+    .replace('T', ' ');
+
+  deactivateQuery.andWhere(
+    `DATE_TRUNC('milliseconds', "lastRegisteredAt")
+      = CAST(:registeredAt AS timestamp)`,
+    { registeredAt },
+  );
+} else {
+  deactivateQuery.andWhere(
+    '"lastRegisteredAt" IS NULL',
+  );
+}
+
+const result = await deactivateQuery.execute();
+
+this.logger.log(
+  `Staff device ${device.id}: Invalid token cleanup affected ${result.affected ?? 0} row(s)`,
+);
       } catch {
         this.logger.warn(
           `Unable to deactivate staff device ${device.id}`,
@@ -617,20 +646,49 @@ private readonly deliveryRepository:
               'messaging/invalid-registration-token'
           ) {
             try {
-              await this.deviceTokenRepository.update(
-                {
-                  id: device.id,
-                  portalType: PortalDeviceType.STAFF,
-                  portalUserId: managerId,
-                  fcmToken: device.fcmToken,
-                  lastRegisteredAt:
-                    device.lastRegisteredAt ??
-                    undefined,
-                },
-                {
-                  isActive: false,
-                },
-              );
+             const deactivateQuery =
+  this.deviceTokenRepository
+    .createQueryBuilder()
+    .update(PortalDeviceToken)
+    .set({
+      isActive: false,
+    })
+    .where('id = :id', {
+      id: device.id,
+    })
+    .andWhere('"portalType" = :portalType', {
+      portalType: PortalDeviceType.STAFF,
+    })
+    .andWhere('"portalUserId" = :managerId', {
+      managerId,
+    })
+    .andWhere('"fcmToken" = :fcmToken', {
+      fcmToken: device.fcmToken,
+    })
+    .andWhere('"isActive" = true');
+
+if (device.lastRegisteredAt) {
+  const registeredAt = device.lastRegisteredAt
+    .toISOString()
+    .slice(0, 23)
+    .replace('T', ' ');
+
+  deactivateQuery.andWhere(
+    `DATE_TRUNC('milliseconds', "lastRegisteredAt")
+      = CAST(:registeredAt AS timestamp)`,
+    { registeredAt },
+  );
+} else {
+  deactivateQuery.andWhere(
+    '"lastRegisteredAt" IS NULL',
+  );
+}
+
+const result = await deactivateQuery.execute();
+
+this.logger.log(
+  `Staff device ${device.id}: Invalid token cleanup affected ${result.affected ?? 0} row(s)`,
+);
             } catch {
               this.logger.warn(
                 `Unable to deactivate staff device ${device.id}`,
