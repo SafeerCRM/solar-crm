@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.solarcrm.app",
+      "sha256_cert_fingerprints": [
+        "8F:EC:E4:48:4D:35:06:E5:82:66:3F:11:4F:09:9D:31:9D:69:1F:CE:40:29:1D:71:A6:6D:0A:57:A7:37:50:7F"
+      ]
+    }
+  }
+]

@@ -4,6 +4,25 @@ import { FormEvent, useEffect, useState } from 'react';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL;
 
+function getPostLoginDestination(): string {
+  if (typeof window === 'undefined') {
+    return '/dashboard';
+  }
+
+  const params = new URLSearchParams(
+    window.location.search,
+  );
+
+  const next = params.get('next') || '';
+
+  const isAllowedDestination =
+    /^\/(meeting|trading-meeting)\/[1-9]\d*$/.test(next);
+
+  return isAllowedDestination
+    ? next
+    : '/dashboard';
+}
+
 export default function Home() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -21,8 +40,8 @@ export default function Home() {
   const user = localStorage.getItem('user');
 
   if (token && user) {
-    window.location.href = '/dashboard';
-  }
+  window.location.href = getPostLoginDestination();
+}
 }, []);
 
   const handleLogin = async (e: FormEvent) => {
@@ -52,7 +71,7 @@ export default function Home() {
       localStorage.setItem('userEmail', email);
 
       setMessage('Login successful');
-      window.location.href = '/dashboard';
+window.location.href = getPostLoginDestination();
     } catch (error) {
       console.error('Login error:', error);
       setMessage(`Login error. API: ${API_BASE_URL}`);
