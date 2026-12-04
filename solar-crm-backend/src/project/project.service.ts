@@ -26143,6 +26143,344 @@ async handleCustomerPaymentDueWhatsappCron() {
   }
 }
 
+async processTradingDealerMeetingReminderWhatsapp() {
+  const automationKey =
+    'TRADING_DEALER_MEETING_REMINDER';
+
+  const automation =
+    await this.whatsappService.getAutomation(
+      automationKey,
+    );
+
+  let sent = 0;
+  let skipped = 0;
+  let failed = 0;
+
+  if (!automation?.isEnabled) {
+    return {
+      processed: 0,
+      sent,
+      skipped,
+      failed,
+    };
+  }
+
+  // Determine today's calendar date in India.
+  const dateParts = new Intl.DateTimeFormat(
+    'en-US',
+    {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    },
+  ).formatToParts(new Date());
+
+  const year = dateParts.find(
+    (part) => part.type === 'year',
+  )?.value;
+
+  const month = dateParts.find(
+    (part) => part.type === 'month',
+  )?.value;
+
+  const day = dateParts.find(
+    (part) => part.type === 'day',
+  )?.value;
+
+  const todayIndia = `${year}-${month}-${day}`;
+
+  const dayStart = new Date(
+    `${todayIndia}T00:00:00+05:30`,
+  );
+
+  const dayEnd = new Date(
+    dayStart.getTime() + 24 * 60 * 60 * 1000,
+  );
+
+  // Database timestamps are stored in UTC.
+  const startUtc = dayStart
+    .toISOString()
+    .slice(0, 19)
+    .replace('T', ' ');
+
+  const endUtc = dayEnd
+    .toISOString()
+    .slice(0, 19)
+    .replace('T', ' ');
+
+  const followups = await this.followUpRepository
+    .createQueryBuilder('f')
+    .innerJoin(
+      ProjectTradingMeeting,
+      'm',
+      'm.id = f."tradingMeetingId"',
+    )
+    .where('f."sourceModule" = :sourceModule', {
+      sourceModule: 'TRADING',
+    })
+    .andWhere('f."sourceStage" = :sourceStage', {
+      sourceStage: 'TRADING_MEETING',
+    })
+    .andWhere('f.status = :status', {
+      status: 'PENDING',
+    })
+    .andWhere('f."followUpDate" >= :startUtc', {
+      startUtc,
+    })
+    .andWhere('f."followUpDate" < :endUtc', {
+      endUtc,
+    })
+    .andWhere('f."createdAt" < :startUtc', {
+      startUtc,
+    })
+    .andWhere('m."isHidden" = false')
+    .andWhere('m.status != :cancelledStatus', {
+      cancelledStatus: 'CANCELLED',
+    })
+    .orderBy('f."followUpDate"', 'ASC')
+    .addOrderBy('f.id', 'ASC')
+    .getMany();
+
+  const cleanText = (
+    value: any,
+    fallback = 'उपलब्ध नहीं',
+  ): string => {
+    return (
+      String(value ?? '')
+        .replace(/\s+/g, ' ')
+        .trim() || fallback
+    );
+  };
+
+  for (const followup of followups) {
+    try {
+      const managerId = Number(
+        followup.assignedTo || 0,
+      );
+
+      if (!managerId) {
+        skipped++;
+        continue;
+      }
+
+      const manager =
+        await this.userRepository.findOne({
+          where: {
+            id: managerId,
+            isHidden: false,
+          },
+        });
+
+      if (
+        !manager ||
+        !this.getUserRoles(manager).includes(
+          'TRADING_MANAGER',
+        )
+      ) {
+        skipped++;
+
+        this.logger.warn(
+          `[${automationKey}] Skipped followup ${followup.id}: assigned user is not an eligible trading manager`,
+        );
+
+        continue;
+      }
+
+      const mobile = String(
+        manager.mobileNumber || '',
+      ).trim();
+
+      if (!/^[6-9]\d{9}$/.test(mobile)) {
+        skipped++;
+
+        this.logger.warn(
+          `[${automationKey}] Skipped followup ${followup.id}: missing or invalid mobile for user ${managerId}`,
+        );
+
+        continue;
+      }
+
+      const meeting =
+        await this.projectTradingMeetingRepository.findOne({
+          where: {
+            id: Number(followup.tradingMeetingId),
+            isHidden: false,
+          },
+        });
+
+      if (
+        !meeting ||
+        String(meeting.status) === 'CANCELLED'
+      ) {
+        skipped++;
+        continue;
+      }
+
+      const scheduledDate = new Date(
+        followup.followUpDate,
+      );
+
+      if (
+        Number.isNaN(scheduledDate.getTime())
+      ) {
+        skipped++;
+        continue;
+      }
+
+      const formattedDate =
+        new Intl.DateTimeFormat('hi-IN', {
+          timeZone: 'Asia/Kolkata',
+          day: '2-digit',
+          month: 'long',
+          year: 'numeric',
+        }).format(scheduledDate);
+
+      const formattedTime =
+        new Intl.DateTimeFormat('hi-IN', {
+          timeZone: 'Asia/Kolkata',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: true,
+        }).format(scheduledDate);
+
+      let notes = cleanText(
+        followup.note,
+        'कोई नोट्स नहीं',
+      );
+
+      const noteCharacters = Array.from(notes);
+
+      if (noteCharacters.length > 300) {
+        notes =
+          noteCharacters.slice(0, 297).join('') +
+          '...';
+      }
+
+      const result =
+        await this.whatsappService.executeAutomation({
+          automationKey,
+          recipientPhone: mobile,
+          recipientName: cleanText(
+            manager.name,
+            'Trading Manager',
+          ),
+          referenceType: 'TRADING_FOLLOWUP',
+          referenceId: followup.id,
+          occurrenceKey:
+            `scheduled-${scheduledDate.toISOString()}`,
+          components: [
+            {
+              type: 'body',
+              parameters: [
+                {
+                  type: 'text',
+                  text: cleanText(
+                    manager.name,
+                    'Trading Manager',
+                  ),
+                },
+                {
+                  type: 'text',
+                  text: String(meeting.id),
+                },
+                {
+                  type: 'text',
+                  text: cleanText(meeting.dealerName),
+                },
+                {
+                  type: 'text',
+                  text: cleanText(meeting.dealerPhone),
+                },
+                {
+                  type: 'text',
+                  text: cleanText(meeting.branchName),
+                },
+                {
+                  type: 'text',
+                  text: cleanText(meeting.gpsAddress),
+                },
+                {
+                  type: 'text',
+                  text: formattedDate,
+                },
+                {
+                  type: 'text',
+                  text: formattedTime,
+                },
+                {
+                  type: 'text',
+                  text: notes,
+                },
+              ],
+            },
+            {
+              type: 'button',
+              sub_type: 'url',
+              index: '0',
+              parameters: [
+                {
+                  type: 'text',
+                  text: String(meeting.id),
+                },
+              ],
+            },
+          ],
+        });
+
+      if (result.sent) {
+        sent++;
+      } else {
+        skipped++;
+
+        this.logger.log(
+          `[${automationKey}] Followup ${followup.id}: ${result.reason}`,
+        );
+      }
+    } catch (error: any) {
+      failed++;
+
+      this.logger.error(
+        `[${automationKey}] Failed for followup ${followup.id}`,
+        error?.stack ||
+          error?.message ||
+          error,
+      );
+    }
+  }
+
+  return {
+    processed: followups.length,
+    sent,
+    skipped,
+    failed,
+    today: todayIndia,
+  };
+}
+
+@Cron('0 0 9 * * *', {
+  name: 'trading-dealer-meeting-reminder-whatsapp',
+  timeZone: 'Asia/Kolkata',
+  waitForCompletion: true,
+})
+async handleTradingDealerMeetingReminderWhatsappCron() {
+  try {
+    const result =
+      await this.processTradingDealerMeetingReminderWhatsapp();
+
+    this.logger.log(
+      `Trading dealer meeting WhatsApp cron completed. Processed: ${result.processed}, Sent: ${result.sent}, Skipped: ${result.skipped}, Failed: ${result.failed}`,
+    );
+  } catch (error: any) {
+    this.logger.error(
+      'Trading dealer meeting WhatsApp cron failed',
+      error?.stack ||
+        error?.message ||
+        error,
+    );
+  }
+}
+
 async getPaymentReminderList(
   currentUser: any,
   pagination?: {

@@ -167,6 +167,19 @@ export class WhatsappService
   description:
     'Notify the assigned meeting manager when a meeting is newly assigned or reassigned.',
 },
+{
+  automationKey: 'TRADING_DEALER_MEETING_REMINDER',
+  name: 'Trading Dealer Meeting Reminder',
+  triggerType: WhatsappAutomationTriggerType.UPCOMING,
+  recipientType: WhatsappRecipientType.STAFF,
+  templateName: 'trading_dealer_meeting_reminder_hi',
+  templateLanguage: 'hi',
+  triggerOffsetMinutes: 0,
+  repeatAfterMinutes: null,
+  maxRepeatCount: null,
+  description:
+    'Remind the assigned trading manager about pending dealer meeting follow-ups scheduled for today and created before today.',
+},
   {
   automationKey: 'CUSTOMER_PAYMENT_RECEIVED',
   name: 'Customer Payment Received',
