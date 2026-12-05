@@ -83,6 +83,7 @@ private sanitizeMitraForNetworkMember(mitra: any) {
     'printingStatus',
     'standeePrintingStatus',
     'posterPrintingStatus',
+    'collectionStatus',
     'posterVerificationStatus',
     'posterVerificationRemarks',
     'qrPosterInstallationPhotoUrl',
@@ -1277,6 +1278,34 @@ async updateBulkPrintingStatus(
   );
 }
 
+@Patch(':id/collection-status')
+async updateCollectionStatus(
+  @Req() req: any,
+  @Param('id', ParseIntPipe) id: number,
+  @Body() body: any,
+) {
+  this.assertStaffManagementAccess(req.user);
+
+  const roles: string[] =
+    Array.isArray(req.user?.roles)
+      ? req.user.roles
+      : [];
+
+  if (
+    !roles.includes(UserRole.OWNER) &&
+    !roles.includes(UserRole.FRANCHISE_HEAD)
+  ) {
+    throw new ForbiddenException(
+      'Only Owner or Solar Mitra Head can update collection status',
+    );
+  }
+
+  return this.service.updateSolarMitraCollectionStatus(
+    id,
+    body,
+    req.user,
+  );
+}
 
 @Patch(':id/printing-status')
 async updatePrintingStatus(

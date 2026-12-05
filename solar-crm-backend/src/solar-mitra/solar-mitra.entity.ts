@@ -217,6 +217,24 @@ standeePrintingUpdatedByName: string | null;
 
 @Column({
   type: 'text',
+  default: 'NOT_MARKED',
+})
+collectionStatus:
+  | 'COLLECTED'
+  | 'NOT_COLLECTED'
+  | 'NOT_MARKED';
+
+@Column({ type: 'timestamp', nullable: true })
+collectionUpdatedAt: Date | null;
+
+@Column({ type: 'integer', nullable: true })
+collectionUpdatedBy: number | null;
+
+@Column({ type: 'text', nullable: true })
+collectionUpdatedByName: string | null;
+
+@Column({
+  type: 'text',
   default: SolarMitraPosterVerificationStatus.NOT_ATTACHED,
 })
 posterVerificationStatus: SolarMitraPosterVerificationStatus;

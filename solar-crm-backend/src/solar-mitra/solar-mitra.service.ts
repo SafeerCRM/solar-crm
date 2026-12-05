@@ -955,6 +955,14 @@ totalProjectPayouts:
   body: any,
   user: any,
 ) {
+
+  body = { ...body };
+
+delete body.collectionStatus;
+delete body.collectionUpdatedAt;
+delete body.collectionUpdatedBy;
+delete body.collectionUpdatedByName;
+
   const roles: UserRole[] =
     Array.isArray(user?.roles)
       ? user.roles
@@ -2157,7 +2165,52 @@ async updateSolarMitraBulkPrintingStatus(
   };
 }
 
+async updateSolarMitraCollectionStatus(
+  mitraId: number,
+  body: any,
+  user: any,
+) {
+  const status = String(
+    body?.collectionStatus || '',
+  ).trim().toUpperCase();
 
+  if (
+    status !== 'COLLECTED' &&
+    status !== 'NOT_COLLECTED' &&
+    status !== 'NOT_MARKED'
+  ) {
+    throw new BadRequestException(
+      'Collection status must be COLLECTED, NOT_COLLECTED or NOT_MARKED',
+    );
+  }
+
+  const mitra = await this.getSolarMitra(mitraId);
+
+  const collectionUpdatedAt = new Date();
+  const collectionUpdatedBy = Number(user.id);
+  const collectionUpdatedByName =
+    String(user?.name || '').trim();
+
+  await this.solarMitraRepository.update(
+    mitra.id,
+    {
+      collectionStatus: status,
+      collectionUpdatedAt,
+      collectionUpdatedBy,
+      collectionUpdatedByName,
+    },
+  );
+
+  return {
+    message:
+      'Solar Mitra collection status updated successfully',
+    id: mitra.id,
+    collectionStatus: status,
+    collectionUpdatedAt,
+    collectionUpdatedBy,
+    collectionUpdatedByName,
+  };
+}
 
 async updateSolarMitraPrintingStatus(
   mitraId: number,
@@ -2360,6 +2413,14 @@ async getMySolarMitraProfile(
   body: any,
   user: any,
 ) {
+
+  body = { ...body };
+
+delete body.collectionStatus;
+delete body.collectionUpdatedAt;
+delete body.collectionUpdatedBy;
+delete body.collectionUpdatedByName;
+
   const roles: UserRole[] =
     Array.isArray(user?.roles)
       ? user.roles
