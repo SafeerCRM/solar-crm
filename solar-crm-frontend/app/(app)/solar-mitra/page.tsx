@@ -126,6 +126,14 @@ approvalResubmittedAt?: string | null;
 
   // Blank Poster (11 × 17 inches)
   posterPrintingStatus?: 'UNPRINTED' | 'PRINTED';
+  collectionStatus?:
+  | 'COLLECTED'
+  | 'NOT_COLLECTED'
+  | 'NOT_MARKED';
+
+collectionUpdatedAt?: string | null;
+collectionUpdatedBy?: number | null;
+collectionUpdatedByName?: string | null;
   posterPrintingUpdatedAt?: string | null;
   posterPrintingUpdatedBy?: number | null;
   posterPrintingUpdatedByName?: string | null;
@@ -700,6 +708,12 @@ const [
   setMitraShopStatus,
 ] = useState('');
 
+const [mitraCollectionStatus, setMitraCollectionStatus] =
+  useState('');
+
+const [updatingCollectionMitraId, setUpdatingCollectionMitraId] =
+  useState<number | null>(null);
+
 const [mitraPosterOverdueOnly, setMitraPosterOverdueOnly] =
   useState(false);
 
@@ -978,6 +992,9 @@ const [
 
 const isOwner =
   userRoles.includes('OWNER');
+
+  const canUpdateCollectionStatus =
+  isOwner || userRoles.includes('FRANCHISE_HEAD');
 
 const isAccountManager =
   userRoles.includes('ACCOUNT_MANAGER');
@@ -1375,6 +1392,66 @@ const updateIndividualPrintingStatus = async (
     );
   } finally {
     setUpdatingIndividualPrintingId(null);
+  }
+};
+
+const updateMitraCollectionStatus = async (
+  item: SolarMitra,
+  collectionStatus:
+    | 'COLLECTED'
+    | 'NOT_COLLECTED'
+    | 'NOT_MARKED',
+) => {
+  if (
+    !canUpdateCollectionStatus ||
+    updatingCollectionMitraId !== null
+  ) {
+    return;
+  }
+
+  if (
+    (item.collectionStatus || 'NOT_MARKED') ===
+    collectionStatus
+  ) {
+    return;
+  }
+
+  const statusLabel =
+    collectionStatus === 'COLLECTED'
+      ? 'Collected'
+      : collectionStatus === 'NOT_COLLECTED'
+        ? 'Not Collected'
+        : 'Not Marked';
+
+  const confirmed = window.confirm(
+    `Mark ${item.name}'s Collection Status as ${statusLabel}?`,
+  );
+
+  if (!confirmed) return;
+
+  try {
+    setUpdatingCollectionMitraId(item.id);
+
+    await axios.patch(
+      `${API_BASE_URL}/solar-mitra/${item.id}/collection-status`,
+      {
+        collectionStatus,
+      },
+      {
+        headers: getAuthHeaders(),
+      },
+    );
+
+    await loadMitras();
+  } catch (error) {
+    alert(
+      getErrorMessage(
+        error,
+        'Failed to update collection status',
+      ),
+    );
+  } finally {
+    setUpdatingCollectionMitraId(null);
   }
 };
 
@@ -2239,6 +2316,14 @@ const posterVerificationCounts = useMemo(() => {
       return mitras.filter((item) => {
 
         if (
+  mitraCollectionStatus &&
+  (item.collectionStatus || 'NOT_MARKED') !==
+    mitraCollectionStatus
+) {
+  return false;
+}
+
+        if (
   mitraPosterOverdueOnly &&
   !isPosterInstallationOverdue(item)
 ) {
@@ -2405,6 +2490,7 @@ if (mitraDateFilterType !== 'ALL') {
   mitraApprovalStatus,
   mitraStandeePrintingStatus,
 mitraPosterPrintingStatus,
+mitraCollectionStatus,
   mitraShopStatus,
   mitraPosterVerificationStatus,
   mitraPosterOverdueOnly,
@@ -6010,6 +6096,19 @@ const exportSolarReferralsCsv = async (
   </option>
 </select>
 
+<select
+  value={mitraCollectionStatus}
+  onChange={(event) =>
+    setMitraCollectionStatus(event.target.value)
+  }
+  className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm"
+>
+  <option value="">All Collection Statuses</option>
+  <option value="COLLECTED">Collected</option>
+  <option value="NOT_COLLECTED">Not Collected</option>
+  <option value="NOT_MARKED">Not Marked</option>
+</select>
+
             <select
   value={mitraPosterVerificationStatus}
   onChange={(event) =>
@@ -6071,6 +6170,7 @@ const exportSolarReferralsCsv = async (
     setMitraApprovalStatus('');
     setMitraStandeePrintingStatus('');
 setMitraPosterPrintingStatus('');
+setMitraCollectionStatus('');
     setMitraShopStatus('');
     setMitraPosterVerificationStatus('');
     setMitraPosterOverdueOnly(false);
@@ -7274,6 +7374,74 @@ setMitraPosterPrintingStatus('');
   </div>
 
 </div>
+</div>
+
+<div className="mt-4 rounded-xl border border-gray-200 bg-gray-50 p-3">
+  <div className="flex flex-wrap items-center justify-between gap-2">
+    <p className="text-xs font-bold text-gray-700">
+      Collection Status
+    </p>
+
+    <span
+      className={`rounded-full border px-3 py-1 text-xs font-bold ${
+        item.collectionStatus === 'COLLECTED'
+          ? 'border-green-200 bg-green-100 text-green-800'
+          : item.collectionStatus === 'NOT_COLLECTED'
+            ? 'border-red-200 bg-red-100 text-red-800'
+            : 'border-gray-300 bg-gray-100 text-gray-600'
+      }`}
+    >
+      {item.collectionStatus === 'COLLECTED'
+        ? 'Collected'
+        : item.collectionStatus === 'NOT_COLLECTED'
+          ? 'Not Collected'
+          : 'Not Marked'}
+    </span>
+  </div>
+
+  {canUpdateCollectionStatus && (
+    <select
+      value={item.collectionStatus || 'NOT_MARKED'}
+      disabled={updatingCollectionMitraId !== null}
+      onChange={(event) =>
+        void updateMitraCollectionStatus(
+          item,
+          event.target.value as
+            | 'COLLECTED'
+            | 'NOT_COLLECTED'
+            | 'NOT_MARKED',
+        )
+      }
+      className="mt-3 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm disabled:opacity-50"
+    >
+      <option value="NOT_MARKED">Not Marked</option>
+      <option value="COLLECTED">Collected</option>
+      <option value="NOT_COLLECTED">Not Collected</option>
+    </select>
+  )}
+
+  {updatingCollectionMitraId === item.id && (
+    <p className="mt-2 text-xs font-medium text-gray-500">
+      Updating collection status...
+    </p>
+  )}
+
+  {item.collectionUpdatedAt && (
+    <div className="mt-2 space-y-1 text-xs text-gray-500">
+      {item.collectionUpdatedByName && (
+        <p>
+          Updated by: {item.collectionUpdatedByName}
+        </p>
+      )}
+
+      <p>
+        Updated on:{' '}
+        {dayjs(item.collectionUpdatedAt).format(
+          'DD MMM YYYY, hh:mm A',
+        )}
+      </p>
+    </div>
+  )}
 </div>
 
                   {item.address && (
