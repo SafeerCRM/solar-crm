@@ -1057,29 +1057,15 @@ const primaryPhone =
     );
   }
 
-  const email =
-    String(body?.email || '')
-      .trim()
-      .toLowerCase();
+  const emailPrefix =
+  (businessName || name)
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(0, 50) || 'solarmitra';
 
-  const password =
-    String(
-      body?.password ||
-      body?.portalPassword ||
-      '',
-    );
+let email = `${emailPrefix}@example.com`;
 
-  if (!email) {
-    throw new BadRequestException(
-      'Email is required for Solar Mitra login',
-    );
-  }
-
-  if (!password.trim()) {
-    throw new BadRequestException(
-      'Password is required for Solar Mitra login',
-    );
-  }
+const password = primaryPhone;
 
   const secondaryPhone =
     body?.secondaryPhone
@@ -1125,20 +1111,6 @@ const primaryPhone =
     );
   }
 
-  const existingUser =
-    await this.dataSource
-      .getRepository(User)
-      .findOne({
-        where: {
-          email,
-        },
-      });
-
-  if (existingUser) {
-    throw new BadRequestException(
-      'User with this email already exists',
-    );
-  }
 
   const publicReferralToken =
     await this.generatePublicReferralToken();
@@ -1150,6 +1122,22 @@ const primaryPhone =
 
       const mitraRepository =
         manager.getRepository(SolarMitra);
+
+        await manager.query(
+  'SELECT pg_advisory_xact_lock($1, $2)',
+  [72611003, 0],
+);
+
+let emailSuffix = 1;
+
+while (
+  await userRepository.findOne({
+    where: { email },
+  })
+) {
+  email = `${emailPrefix}${emailSuffix}@example.com`;
+  emailSuffix++;
+}
 
       const hashedPassword =
         await bcrypt.hash(
@@ -5747,29 +5735,6 @@ async convertMeetingToSolarMitra(
     );
   }
 
-  const email =
-    String(
-      body?.email || '',
-    )
-      .trim()
-      .toLowerCase();
-
-  const password =
-    String(
-      body?.password || '',
-    );
-
-  if (!email) {
-    throw new BadRequestException(
-      'Email is required for Solar Mitra login',
-    );
-  }
-
-  if (!password.trim()) {
-    throw new BadRequestException(
-      'Password is required for Solar Mitra login',
-    );
-  }
 
   /*
    * Meeting data is the default.
@@ -5797,6 +5762,11 @@ async convertMeetingToSolarMitra(
           meeting.businessName ??
           '',
       ).trim(),
+
+      shopStatus:
+  String(
+    body?.shopStatus || '',
+  ).trim(),
 
     area:
       String(
@@ -5845,9 +5815,6 @@ async convertMeetingToSolarMitra(
           '',
       ).trim(),
 
-    email,
-
-    password,
 
     /*
      * Conversion belongs to the Franchise Manager

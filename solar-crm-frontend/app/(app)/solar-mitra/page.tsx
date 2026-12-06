@@ -980,8 +980,7 @@ const [
   conversionForm,
   setConversionForm,
 ] = useState({
-  email: '',
-  password: '',
+  shopStatus: '',
 });
 
   const userRoles = currentUser?.roles || [];
@@ -4020,30 +4019,32 @@ if (
       setSaving(true);
 
       if (editingMitra) {
-        await axios.patch(
-          `${API_BASE_URL}/solar-mitra/${editingMitra.id}`,
-          payload,
-          {
-            headers:
-              getAuthHeaders(),
-          },
-        );
-      } else {
-        await axios.post(
-          `${API_BASE_URL}/solar-mitra`,
-          payload,
-          {
-            headers:
-              getAuthHeaders(),
-          },
-        );
-      }
+  await axios.patch(
+    `${API_BASE_URL}/solar-mitra/${editingMitra.id}`,
+    payload,
+    {
+      headers: getAuthHeaders(),
+    },
+  );
 
-      alert(
-        editingMitra
-          ? 'Solar Mitra updated successfully'
-          : 'Solar Mitra created successfully',
-      );
+  alert('Solar Mitra updated successfully');
+} else {
+  const response = await axios.post(
+    `${API_BASE_URL}/solar-mitra`,
+    payload,
+    {
+      headers: getAuthHeaders(),
+    },
+  );
+
+  const generatedEmail = response.data?.email;
+
+  alert(
+    generatedEmail
+      ? `Solar Mitra created successfully\n\nCRM Email: ${generatedEmail}\nDefault Password: Primary 10-digit mobile number`
+      : 'Solar Mitra created successfully',
+  );
+}
 
       setShowMitraModal(false);
 
@@ -4510,9 +4511,8 @@ const openMeetingConversion = (
   setConvertSliderValue(0);
 
   setConversionForm({
-    email: '',
-    password: '',
-  });
+  shopStatus: '',
+});
 };
 
 const convertMeetingToSolarMitra =
@@ -4524,34 +4524,36 @@ const convertMeetingToSolarMitra =
     }
 
     if (
-      !conversionForm.email.trim() ||
-      !conversionForm.password.trim()
-    ) {
-      alert(
-        'Email and password are required',
-      );
-      return;
-    }
+  conversionForm.shopStatus !== 'WITH_SHOP' &&
+  conversionForm.shopStatus !== 'WITHOUT_SHOP'
+) {
+  alert(
+    'Please select Shop Status: With Shop or Without Shop',
+  );
+  return;
+}
 
     try {
       setSaving(true);
 
-      await axios.post(
-        `${API_BASE_URL}/solar-mitra/meetings/${convertingMeeting.id}/create-solar-mitra`,
-        {
-          email:
-            conversionForm.email.trim(),
-          password:
-            conversionForm.password,
-        },
-        {
-          headers: getAuthHeaders(),
-        },
-      );
+      const response = await axios.post(
+  `${API_BASE_URL}/solar-mitra/meetings/${convertingMeeting.id}/create-solar-mitra`,
+  {
+    shopStatus: conversionForm.shopStatus,
+  },
+  {
+    headers: getAuthHeaders(),
+  },
+);
 
-      alert(
-        'Solar Mitra created successfully',
-      );
+const generatedEmail =
+  response.data?.solarMitra?.email;
+
+alert(
+  generatedEmail
+    ? `Solar Mitra created successfully\n\nCRM Email: ${generatedEmail}\nDefault Password: Primary 10-digit mobile number`
+    : 'Solar Mitra created successfully',
+);
 
       setConvertingMeeting(null);
       setConvertSliderValue(0);
@@ -10009,7 +10011,7 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
                     }
                   />
 
-{(!isSolarMitraOnly || !editingMitra) && (
+{(!isSolarMitraOnly && editingMitra) && (
   <>
                   <FormField
                     label="Email"
@@ -10025,11 +10027,7 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
                   />
 
                   <FormField
-                    label={
-                      editingMitra
-                   ? 'New CRM Password'
-                   : 'CRM Password *'
-                    }
+                    label="New CRM Password"
                     value={
                       mitraForm.portalPassword
                     }
@@ -10045,6 +10043,20 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
                   />
                     </>
                    )}
+
+                   {!editingMitra && (
+  <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 md:col-span-2">
+    <p className="text-sm font-semibold text-blue-900">
+      CRM Login Credentials
+    </p>
+
+    <p className="mt-1 text-xs text-blue-700">
+      Email will be generated automatically using the
+      Business / Shop Name. The primary 10-digit mobile
+      number will be used as the default password.
+    </p>
+  </div>
+)}
                 </div>
               </div>
 
@@ -11405,33 +11417,39 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
           )}
         </div>
 
-        <FormField
-          label="CRM Email *"
-          value={conversionForm.email}
-          onChange={(value) =>
-            setConversionForm(
-              (prev) => ({
-                ...prev,
-                email: value,
-              }),
-            )
-          }
-        />
+        <div>
+  <label className="mb-1 block text-sm font-semibold text-gray-700">
+    Shop Status *
+  </label>
 
-        <FormField
-          label="CRM Password *"
-          value={
-            conversionForm.password
-          }
-          onChange={(value) =>
-            setConversionForm(
-              (prev) => ({
-                ...prev,
-                password: value,
-              }),
-            )
-          }
-        />
+  <select
+    value={conversionForm.shopStatus}
+    onChange={(e) =>
+      setConversionForm((prev) => ({
+        ...prev,
+        shopStatus: e.target.value,
+      }))
+    }
+    className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
+    required
+  >
+    <option value="">Select Shop Status</option>
+    <option value="WITH_SHOP">With Shop</option>
+    <option value="WITHOUT_SHOP">Without Shop</option>
+  </select>
+</div>
+
+<div className="rounded-lg border border-blue-200 bg-blue-50 p-3">
+  <p className="text-sm font-semibold text-blue-900">
+    Automatic CRM Login Credentials
+  </p>
+
+  <p className="mt-1 text-xs text-blue-700">
+    Email will be generated automatically using the
+    Business / Shop Name. The primary 10-digit mobile
+    number will be used as the default password.
+  </p>
+</div>
 
         <div className="flex justify-end gap-3 border-t pt-5">
           <button
