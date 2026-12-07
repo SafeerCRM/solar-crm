@@ -3,6 +3,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import * as jwt from 'jsonwebtoken';
@@ -58,6 +59,10 @@ import {
 import {
   ProjectVendorCompany,
 } from '../project/project-vendor-company.entity';
+
+import { FinancialBankAccount } from '../project/financial-bank-account.entity';
+
+import type { EntityManager } from 'typeorm';
 
 import {
   ProjectInsurancePlan,
@@ -4878,36 +4883,562 @@ dealerName:
     return this.dealerRepository.save(dealer);
   }
 
-    async createBankDetail(body: any, user: any) {
-    const accountName = String(body.accountName || '').trim();
+  private applyOfficialBankAccountConfiguration(
+  detail: DealerCompanyBankDetail,
+  body: any,
+  user: any,
+) {
+  const hasCompanyId =
+    body?.companyId !== undefined;
 
-    if (!accountName) {
-      throw new BadRequestException('Account name is required');
+  const hasOfficialFlag =
+    body?.isOfficialCompanyAccount !== undefined;
+
+  const currentCompanyId =
+    detail.companyId ?? null;
+
+  const currentOfficialFlag =
+    detail.isOfficialCompanyAccount === true;
+
+  let nextCompanyId = currentCompanyId;
+
+  let nextOfficialFlag = currentOfficialFlag;
+
+  if (hasCompanyId) {
+    if (
+      body.companyId === null ||
+      body.companyId === ''
+    ) {
+      nextCompanyId = null;
+    } else {
+      const parsedCompanyId = Number(
+        body.companyId,
+      );
+
+      if (
+        !Number.isInteger(parsedCompanyId) ||
+        parsedCompanyId <= 0
+      ) {
+        throw new BadRequestException(
+          'Invalid company ID',
+        );
+      }
+
+      nextCompanyId = parsedCompanyId;
+    }
+  }
+
+  if (hasOfficialFlag) {
+    if (
+      typeof body.isOfficialCompanyAccount !==
+      'boolean'
+    ) {
+      throw new BadRequestException(
+        'Official company account must be true or false',
+      );
     }
 
-    const bankDetail = this.bankDetailRepository.create({
-      accountName,
-      bankName: body.bankName || '',
-      accountNumber: body.accountNumber || '',
-      ifsc: body.ifsc || '',
-      upiId: body.upiId || '',
-      qrCodeUrl: body.qrCodeUrl || '',
-      isActive: body.isActive !== undefined ? Boolean(body.isActive) : true,
-      visibleToDealer:
-  body.visibleToDealer !== undefined
-    ? Boolean(body.visibleToDealer)
-    : true,
+    nextOfficialFlag =
+      body.isOfficialCompanyAccount;
+  }
 
-visibleToCustomer:
-  body.visibleToCustomer !== undefined
-    ? Boolean(body.visibleToCustomer)
-    : false,
+  const configurationChanged =
+    nextCompanyId !== currentCompanyId ||
+    nextOfficialFlag !== currentOfficialFlag;
 
-isHidden: false,
+  const role = String(
+    user?.role || '',
+  ).trim().toUpperCase();
+
+  if (
+    configurationChanged &&
+    role !== 'OWNER'
+  ) {
+    throw new ForbiddenException(
+      'Only OWNER can change official financial account configuration',
+    );
+  }
+
+  if (
+    nextOfficialFlag &&
+    nextCompanyId == null
+  ) {
+    throw new BadRequestException(
+      'Select a company for the official bank account',
+    );
+  }
+
+  detail.companyId = nextCompanyId;
+
+  detail.isOfficialCompanyAccount =
+    nextOfficialFlag;
+}
+
+private validateOfficialBankAccountIdentityChange(
+  detail: DealerCompanyBankDetail,
+  body: any,
+  user: any,
+) {
+  if (!detail.isOfficialCompanyAccount) {
+    return;
+  }
+
+  const normalizeAccountNumber = (
+    value: any,
+  ) =>
+    String(value || '').replace(/\s+/g, '');
+
+  const normalizeText = (
+    value: any,
+  ) =>
+    String(value || '').trim().toUpperCase();
+
+  const accountNumberChanged =
+    body?.accountNumber !== undefined &&
+    normalizeAccountNumber(
+      body.accountNumber,
+    ) !==
+      normalizeAccountNumber(
+        detail.accountNumber,
+      );
+
+  const ifscChanged =
+    body?.ifsc !== undefined &&
+    normalizeText(body.ifsc) !==
+      normalizeText(detail.ifsc);
+
+  const accountHolderChanged =
+    body?.accountName !== undefined &&
+    normalizeText(body.accountName) !==
+      normalizeText(detail.accountName);
+
+  const bankNameChanged =
+    body?.bankName !== undefined &&
+    normalizeText(body.bankName) !==
+      normalizeText(detail.bankName);
+
+  const upiIdChanged =
+    body?.upiId !== undefined &&
+    normalizeText(body.upiId) !==
+      normalizeText(detail.upiId);
+
+  const activeStatusChanged =
+    body?.isActive !== undefined &&
+    body.isActive !== detail.isActive;
+
+  const qrCodeChanged =
+  body?.qrCodeUrl !== undefined &&
+  String(body.qrCodeUrl ?? '').trim() !==
+    String(detail.qrCodeUrl ?? '').trim();
+
+const identityChanged =
+  accountNumberChanged ||
+  ifscChanged ||
+  accountHolderChanged ||
+  bankNameChanged ||
+  upiIdChanged ||
+  qrCodeChanged ||
+  activeStatusChanged;
+
+  const role = String(
+    user?.role || '',
+  ).trim().toUpperCase();
+
+  if (
+    identityChanged &&
+    role !== 'OWNER'
+  ) {
+    throw new ForbiddenException(
+      'Only OWNER can modify official company bank account details or status',
+    );
+  }
+}
+
+private getFinancialBankDetailSignature(
+  detail: DealerCompanyBankDetail,
+): string {
+  return JSON.stringify({
+    companyId: detail.companyId ?? null,
+
+    isOfficialCompanyAccount:
+      detail.isOfficialCompanyAccount === true,
+
+    accountNumber: String(
+      detail.accountNumber ?? '',
+    ).replace(/\s+/g, ''),
+
+    accountName: String(
+      detail.accountName ?? '',
+    ).trim(),
+
+    bankName: String(
+      detail.bankName ?? '',
+    ).trim(),
+
+    ifsc: String(
+      detail.ifsc ?? '',
+    ).trim().toUpperCase(),
+
+    upiId: String(
+      detail.upiId ?? '',
+    ).trim(),
+
+    isActive: detail.isActive === true,
+
+    isHidden: detail.isHidden === true,
+  });
+}
+
+  private async syncOfficialFinancialBankAccount(
+  manager: EntityManager,
+  detail: DealerCompanyBankDetail,
+  user?: any,
+) {
+  const financialRepository =
+    manager.getRepository(FinancialBankAccount);
+
+  const companyRepository =
+    manager.getRepository(ProjectVendorCompany);
+
+  const linkedAccounts =
+    await financialRepository.find({
+      where: {
+        sourceBankDetailId: detail.id,
+      },
     });
 
-    return this.bankDetailRepository.save(bankDetail);
+  /*
+   * Removing official designation must not
+   * delete historical financial accounts.
+   */
+  if (!detail.isOfficialCompanyAccount) {
+    for (const account of linkedAccounts) {
+      account.isActive = false;
+
+      if (user?.id != null) {
+        account.updatedBy = Number(user.id);
+      }
+
+      if (user?.name) {
+        account.updatedByName = String(user.name);
+      }
+
+      await financialRepository.save(account);
+    }
+
+    return;
   }
+
+  const companyId = Number(detail.companyId);
+
+  if (
+    !Number.isInteger(companyId) ||
+    companyId <= 0
+  ) {
+    throw new BadRequestException(
+      'Select a valid company for the official bank account',
+    );
+  }
+
+  const company = await companyRepository.findOne({
+    where: {
+      id: companyId,
+    },
+  });
+
+  if (!company) {
+    throw new NotFoundException(
+      'Selected company not found',
+    );
+  }
+
+  if (!company.isActive || company.isHidden) {
+    throw new BadRequestException(
+      'Selected company is not active',
+    );
+  }
+
+  const accountNumber = String(
+    detail.accountNumber || '',
+  ).replace(/\s+/g, '');
+
+  const accountHolderName = String(
+    detail.accountName || '',
+  ).trim();
+
+  const bankName = String(
+    detail.bankName || '',
+  ).trim();
+
+  const ifsc = String(
+    detail.ifsc || '',
+  ).trim().toUpperCase();
+
+  const upiId = String(
+    detail.upiId || '',
+  ).trim();
+
+  if (!accountNumber || !/^\d+$/.test(accountNumber)) {
+    throw new BadRequestException(
+      'A valid bank account number is required',
+    );
+  }
+
+  if (!accountHolderName) {
+    throw new BadRequestException(
+      'Account holder name is required',
+    );
+  }
+
+  if (!bankName) {
+    throw new BadRequestException(
+      'Bank name is required',
+    );
+  }
+
+  if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) {
+    throw new BadRequestException(
+      'A valid IFSC code is required',
+    );
+  }
+
+  /*
+   * Serialize financial account synchronization
+   * to prevent concurrent duplicate registration.
+   */
+
+  /*
+   * Match the permanent financial identity,
+   * independently of the portal record ID.
+   */
+  let financialAccount =
+    await financialRepository.findOne({
+      where: {
+        companyId,
+        accountNumber,
+      },
+    });
+
+  /*
+   * Prevent another portal record from taking
+   * ownership of an already linked account.
+   */
+  if (
+    financialAccount &&
+    financialAccount.sourceBankDetailId != null &&
+    financialAccount.sourceBankDetailId !== detail.id
+  ) {
+    throw new BadRequestException(
+      'This official bank account is already registered in Company Bank Details',
+    );
+  }
+
+  /*
+   * Do not allow the same bank account to be
+   * registered under a different company.
+   */
+  const conflictingAccounts = await manager.query(
+    `
+      SELECT id
+      FROM financial_bank_account
+      WHERE "companyId" <> $1
+        AND "accountNumber" = $2
+        AND UPPER(TRIM(ifsc)) = $3
+      LIMIT 1
+    `,
+    [
+      companyId,
+      accountNumber,
+      ifsc,
+    ],
+  );
+
+  if (conflictingAccounts.length > 0) {
+    throw new BadRequestException(
+      'This bank account is already associated with another company',
+    );
+  }
+
+  if (
+    financialAccount &&
+    financialAccount.ifsc &&
+    financialAccount.ifsc.trim().toUpperCase() !== ifsc
+  ) {
+    throw new BadRequestException(
+      'The IFSC differs from the registered financial account. Account identity requires review.',
+    );
+  }
+
+  /*
+   * Register the selected company for
+   * financial reporting automatically.
+   */
+  if (!company.isFinancialEntity) {
+    await companyRepository.update(
+      companyId,
+      {
+        isFinancialEntity: true,
+      },
+    );
+  }
+
+  /*
+   * Preserve older account identities if
+   * the portal account number is replaced.
+   */
+  for (const account of linkedAccounts) {
+    if (
+      financialAccount &&
+      account.id === financialAccount.id
+    ) {
+      continue;
+    }
+
+    account.isActive = false;
+
+    if (user?.id != null) {
+      account.updatedBy = Number(user.id);
+    }
+
+    if (user?.name) {
+      account.updatedByName = String(user.name);
+    }
+
+    await financialRepository.save(account);
+  }
+
+  const displayName = [
+    company.companyName,
+    bankName,
+    accountNumber.slice(-4),
+  ].join(' - ');
+
+  if (!financialAccount) {
+    financialAccount = financialRepository.create({
+      companyId,
+      accountNumber,
+      sourceBankDetailId: detail.id,
+    });
+
+    if (user?.id != null) {
+      financialAccount.createdBy = Number(user.id);
+    }
+
+    if (user?.name) {
+      financialAccount.createdByName =
+        String(user.name);
+    }
+  }
+
+  financialAccount.displayName = displayName;
+  financialAccount.bankName = bankName;
+  financialAccount.accountHolderName =
+    accountHolderName;
+
+  financialAccount.ifsc = ifsc;
+  financialAccount.upiId = upiId;
+
+  financialAccount.sourceBankDetailId =
+    detail.id;
+
+  /*
+   * Customer and Dealer visibility flags
+   * deliberately have no financial impact.
+   */
+  financialAccount.isActive =
+    detail.isActive && !detail.isHidden;
+
+  if (user?.id != null) {
+    financialAccount.updatedBy = Number(user.id);
+  }
+
+  if (user?.name) {
+    financialAccount.updatedByName =
+      String(user.name);
+  }
+
+  await financialRepository.save(
+    financialAccount,
+  );
+}
+
+   async createBankDetail(body: any, user: any) {
+  return this.bankDetailRepository.manager.transaction(
+    async (manager) => {
+      await manager.query(`
+        SELECT pg_advisory_xact_lock(417129, 1)
+      `);
+
+      const repository =
+        manager.getRepository(
+          DealerCompanyBankDetail,
+        );
+
+      const accountName = String(
+        body.accountName || '',
+      ).trim();
+
+      if (!accountName) {
+        throw new BadRequestException(
+          'Account name is required',
+        );
+      }
+
+      const bankDetail = repository.create({
+        accountName,
+
+        bankName: body.bankName || '',
+
+        accountNumber:
+          body.accountNumber || '',
+
+        ifsc: body.ifsc || '',
+
+        upiId: body.upiId || '',
+
+        qrCodeUrl: body.qrCodeUrl || '',
+
+        isActive:
+          body.isActive !== undefined
+            ? Boolean(body.isActive)
+            : true,
+
+        visibleToDealer:
+          body.visibleToDealer !== undefined
+            ? Boolean(body.visibleToDealer)
+            : true,
+
+        visibleToCustomer:
+          body.visibleToCustomer !== undefined
+            ? Boolean(body.visibleToCustomer)
+            : false,
+
+        isHidden: false,
+
+        companyId: null,
+
+        isOfficialCompanyAccount: false,
+      });
+
+      this.applyOfficialBankAccountConfiguration(
+        bankDetail,
+        body,
+        user,
+      );
+
+      const savedDetail =
+        await repository.save(bankDetail);
+
+      await this.syncOfficialFinancialBankAccount(
+        manager,
+        savedDetail,
+        user,
+      );
+
+      return savedDetail;
+    },
+  );
+}
 
   async listBankDetails() {
   return this.bankDetailRepository.find({
@@ -4916,38 +5447,112 @@ isHidden: false,
   });
 }
 
-  async updateBankDetail(id: number, body: any, user: any) {
-    const bankDetail = await this.bankDetailRepository.findOne({
-      where: { id },
-    });
+  async updateBankDetail(
+  id: number,
+  body: any,
+  user: any,
+) {
+  return this.bankDetailRepository.manager.transaction(
+    async (manager) => {
+      await manager.query(`
+        SELECT pg_advisory_xact_lock(417129, 1)
+      `);
 
-    if (!bankDetail) {
-      throw new NotFoundException('Bank detail not found');
-    }
+      const repository =
+        manager.getRepository(
+          DealerCompanyBankDetail,
+        );
 
-    bankDetail.accountName = body.accountName ?? bankDetail.accountName;
-    bankDetail.bankName = body.bankName ?? bankDetail.bankName;
-    bankDetail.accountNumber =
-      body.accountNumber ?? bankDetail.accountNumber;
-    bankDetail.ifsc = body.ifsc ?? bankDetail.ifsc;
-    bankDetail.upiId = body.upiId ?? bankDetail.upiId;
-    bankDetail.qrCodeUrl = body.qrCodeUrl ?? bankDetail.qrCodeUrl;
-    bankDetail.isActive =
-      body.isActive !== undefined
-        ? Boolean(body.isActive)
-        : bankDetail.isActive;
-        bankDetail.visibleToDealer =
-  body.visibleToDealer !== undefined
-    ? Boolean(body.visibleToDealer)
-    : bankDetail.visibleToDealer;
+      const bankDetail =
+        await repository.findOne({
+          where: { id },
+          lock: {
+            mode: 'pessimistic_write',
+          },
+        });
 
-bankDetail.visibleToCustomer =
-  body.visibleToCustomer !== undefined
-    ? Boolean(body.visibleToCustomer)
-    : bankDetail.visibleToCustomer;
+      if (!bankDetail) {
+        throw new NotFoundException(
+          'Bank detail not found',
+        );
+      }
 
-    return this.bankDetailRepository.save(bankDetail);
-  }
+      const previousFinancialSignature =
+  this.getFinancialBankDetailSignature(
+    bankDetail,
+  );
+
+      this.validateOfficialBankAccountIdentityChange(
+        bankDetail,
+        body,
+        user,
+      );
+
+      this.applyOfficialBankAccountConfiguration(
+        bankDetail,
+        body,
+        user,
+      );
+
+      bankDetail.accountName =
+        body.accountName ??
+        bankDetail.accountName;
+
+      bankDetail.bankName =
+        body.bankName ??
+        bankDetail.bankName;
+
+      bankDetail.accountNumber =
+        body.accountNumber ??
+        bankDetail.accountNumber;
+
+      bankDetail.ifsc =
+        body.ifsc ??
+        bankDetail.ifsc;
+
+      bankDetail.upiId =
+        body.upiId ??
+        bankDetail.upiId;
+
+      bankDetail.qrCodeUrl =
+        body.qrCodeUrl ??
+        bankDetail.qrCodeUrl;
+
+      bankDetail.isActive =
+        body.isActive !== undefined
+          ? Boolean(body.isActive)
+          : bankDetail.isActive;
+
+      bankDetail.visibleToDealer =
+        body.visibleToDealer !== undefined
+          ? Boolean(body.visibleToDealer)
+          : bankDetail.visibleToDealer;
+
+      bankDetail.visibleToCustomer =
+        body.visibleToCustomer !== undefined
+          ? Boolean(body.visibleToCustomer)
+          : bankDetail.visibleToCustomer;
+
+      const savedDetail =
+        await repository.save(bankDetail);
+
+      if (
+  previousFinancialSignature !==
+  this.getFinancialBankDetailSignature(
+    savedDetail,
+  )
+) {
+  await this.syncOfficialFinancialBankAccount(
+    manager,
+    savedDetail,
+    user,
+  );
+}
+
+      return savedDetail;
+    },
+  );
+}
 
   async listCompanyBankDetails(query: any) {
   const showInactive = query?.showInactive === 'true';
@@ -4969,69 +5574,258 @@ bankDetail.visibleToCustomer =
   });
 }
 
-async saveCompanyBankDetail(body: any) {
-  const isActive = body?.isActive !== false;
+async saveCompanyBankDetail(
+  body: any,
+  user?: any,
+) {
+  return this.bankDetailRepository.manager.transaction(
+    async (manager) => {
+      await manager.query(`
+        SELECT pg_advisory_xact_lock(417129, 1)
+      `);
 
-  let detail: any = null;
+      const repository =
+        manager.getRepository(
+          DealerCompanyBankDetail,
+        );
 
-  if (body?.id) {
-    detail = await this.bankDetailRepository.findOne({
-      where: { id: Number(body.id) },
-    });
-  }
+      let detail: DealerCompanyBankDetail;
 
-  if (!detail) {
-    detail = this.bankDetailRepository.create();
-  }
+      if (body?.id) {
+        const existing =
+          await repository.findOne({
+            where: {
+              id: Number(body.id),
+            },
+            lock: {
+              mode: 'pessimistic_write',
+            },
+          });
 
-  detail.accountName = body.accountName || '';
-  detail.bankName = body.bankName || '';
-  detail.accountNumber = body.accountNumber || '';
-  detail.ifsc = body.ifsc || '';
-  detail.upiId = body.upiId || '';
-  detail.qrCodeUrl = body.qrCodeUrl || '';
-  detail.isActive = isActive;
-  detail.visibleToDealer =
-  body.visibleToDealer !== undefined
-    ? Boolean(body.visibleToDealer)
-    : true;
+        if (!existing) {
+          throw new NotFoundException(
+            'Bank detail not found',
+          );
+        }
 
-detail.visibleToCustomer =
-  body.visibleToCustomer !== undefined
-    ? Boolean(body.visibleToCustomer)
-    : false;
+        detail = existing;
+      } else {
+        detail = repository.create({
+          companyId: null,
+          isOfficialCompanyAccount: false,
+          isActive: true,
+          visibleToDealer: true,
+          visibleToCustomer: false,
+          isHidden: false,
+        });
+      }
 
-detail.isHidden = false;
+      const isNewBankDetail = !detail.id;
 
-  return this.bankDetailRepository.save(detail);
+const previousFinancialSignature =
+  this.getFinancialBankDetailSignature(
+    detail,
+  );
+
+      const effectiveBody = {
+        ...body,
+
+        accountName:
+          body.accountName ??
+          detail.accountName ??
+          '',
+
+        bankName:
+          body.bankName ??
+          detail.bankName ??
+          '',
+
+        accountNumber:
+          body.accountNumber ??
+          detail.accountNumber ??
+          '',
+
+        ifsc:
+          body.ifsc ??
+          detail.ifsc ??
+          '',
+
+        upiId:
+          body.upiId ??
+          detail.upiId ??
+          '',
+
+        isActive:
+          body.isActive !== undefined
+            ? Boolean(body.isActive)
+            : detail.isActive,
+      };
+
+      this.validateOfficialBankAccountIdentityChange(
+        detail,
+        effectiveBody,
+        user,
+      );
+
+      this.applyOfficialBankAccountConfiguration(
+        detail,
+        body,
+        user,
+      );
+
+      if (
+        detail.isOfficialCompanyAccount &&
+        detail.isHidden &&
+        String(user?.role || '')
+          .trim()
+          .toUpperCase() !== 'OWNER'
+      ) {
+        throw new ForbiddenException(
+          'Only OWNER can restore an official company bank account',
+        );
+      }
+
+      detail.accountName =
+        effectiveBody.accountName;
+
+      detail.bankName =
+        effectiveBody.bankName;
+
+      detail.accountNumber =
+        effectiveBody.accountNumber;
+
+      detail.ifsc =
+        effectiveBody.ifsc;
+
+      detail.upiId =
+        effectiveBody.upiId;
+
+      detail.qrCodeUrl =
+        body.qrCodeUrl ??
+        detail.qrCodeUrl ??
+        '';
+
+      detail.isActive =
+        effectiveBody.isActive;
+
+      detail.visibleToDealer =
+        body.visibleToDealer !== undefined
+          ? Boolean(body.visibleToDealer)
+          : detail.visibleToDealer;
+
+      detail.visibleToCustomer =
+        body.visibleToCustomer !== undefined
+          ? Boolean(body.visibleToCustomer)
+          : detail.visibleToCustomer;
+
+      detail.isHidden = false;
+
+      const savedDetail =
+        await repository.save(detail);
+
+     if (
+  isNewBankDetail ||
+  previousFinancialSignature !==
+    this.getFinancialBankDetailSignature(
+      savedDetail,
+    )
+) {
+  await this.syncOfficialFinancialBankAccount(
+    manager,
+    savedDetail,
+    user,
+  );
 }
 
-async activateCompanyBankDetail(id: number) {
-  const detail = await this.bankDetailRepository.findOne({
-    where: { id },
-  });
-
-  if (!detail) {
-    throw new NotFoundException('Bank detail not found');
-  }
-
-  detail.isActive = true;
-
-  return this.bankDetailRepository.save(detail);
+      return savedDetail;
+    },
+  );
 }
 
-async deactivateCompanyBankDetail(id: number) {
-  const detail = await this.bankDetailRepository.findOne({
-    where: { id },
-  });
+private async setCompanyBankDetailActiveStatus(
+  id: number,
+  isActive: boolean,
+  user: any,
+) {
+  return this.bankDetailRepository.manager.transaction(
+    async (manager) => {
+      await manager.query(`
+        SELECT pg_advisory_xact_lock(417129, 1)
+      `);
 
-  if (!detail) {
-    throw new NotFoundException('Bank detail not found');
-  }
+      const repository =
+        manager.getRepository(
+          DealerCompanyBankDetail,
+        );
 
-  detail.isActive = false;
+      const detail =
+        await repository.findOne({
+          where: { id },
+          lock: {
+            mode: 'pessimistic_write',
+          },
+        });
 
-  return this.bankDetailRepository.save(detail);
+      if (!detail) {
+        throw new NotFoundException(
+          'Bank detail not found',
+        );
+      }
+
+      const previousFinancialSignature =
+  this.getFinancialBankDetailSignature(
+    detail,
+  );
+
+      this.validateOfficialBankAccountIdentityChange(
+        detail,
+        { isActive },
+        user,
+      );
+
+      detail.isActive = isActive;
+
+      const savedDetail =
+        await repository.save(detail);
+
+     if (
+  previousFinancialSignature !==
+  this.getFinancialBankDetailSignature(
+    savedDetail,
+  )
+) {
+  await this.syncOfficialFinancialBankAccount(
+    manager,
+    savedDetail,
+    user,
+  );
+}
+
+      return savedDetail;
+    },
+  );
+}
+
+async activateCompanyBankDetail(
+  id: number,
+  user: any,
+) {
+  return this.setCompanyBankDetailActiveStatus(
+    id,
+    true,
+    user,
+  );
+}
+
+async deactivateCompanyBankDetail(
+  id: number,
+  user: any,
+) {
+  return this.setCompanyBankDetailActiveStatus(
+    id,
+    false,
+    user,
+  );
 }
 
 async getCustomerVisibleCompanyBankDetails() {

@@ -11,6 +11,13 @@ const cards = [
     status: 'Next',
   },
   {
+  title: 'Cash Management',
+  description:
+    'Track incoming cash, outgoing cash expenses, employee-wise transactions and unconfirmed cash payments.',
+  href: '/project/accounts/cash-management',
+  status: 'Active',
+},
+  {
     title: 'Trading Account',
     description:
       'Dealer payments, vendor purchases, trading sales and trading expenses.',
@@ -49,7 +56,7 @@ export default function AccountsHomePage() {
         </h1>
 
         <p className="mt-1 text-sm text-gray-500">
-          Manage EPC accounts, trading accounts, reports, stock and ledger from one place.
+          Manage EPC accounts, cash transactions, trading accounts, reports, stock and ledger from one place.
         </p>
       </div>
 

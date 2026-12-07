@@ -11,6 +11,18 @@ export class DealerCompanyBankDetail {
   @PrimaryGeneratedColumn()
   id: number;
 
+  @Column({
+  type: 'integer',
+  nullable: true,
+})
+companyId: number | null;
+
+@Column({
+  type: 'boolean',
+  default: false,
+})
+isOfficialCompanyAccount: boolean;
+
   @Column({ type: 'text' })
   accountName: string;
 

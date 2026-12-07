@@ -16,6 +16,9 @@ const emptyForm = {
   isActive: true,
   visibleToDealer: true,
   visibleToCustomer: false,
+
+  companyId: '',
+  isOfficialCompanyAccount: false,
 };
 
 const emptyCompanyForm = {
@@ -100,6 +103,27 @@ export default function PortalSettingsPage() {
   const [saving, setSaving] = useState(false);
   const [bankDetails, setBankDetails] = useState<any[]>([]);
   const [form, setForm] = useState<any>(emptyForm);
+  const [financialCompanies, setFinancialCompanies] =
+  useState<any[]>([]);
+
+const [financialCompaniesLoading, setFinancialCompaniesLoading] =
+  useState(false);
+
+const [financialCompaniesError, setFinancialCompaniesError] =
+  useState('');
+
+const [financialCompanySearch, setFinancialCompanySearch] =
+  useState('');
+  const [isOwner, setIsOwner] = useState(false);
+
+const [bankRoleLoaded, setBankRoleLoaded] =
+  useState(false);
+
+const isOfficialBankLocked =
+  !isOwner &&
+  !!form.id &&
+  form.isOfficialCompanyAccount === true;
+
   const [companyForm, setCompanyForm] = useState<any>(emptyCompanyForm);
 const [companySaving, setCompanySaving] = useState(false);
 const [logoUploading, setLogoUploading] = useState(false);
@@ -155,6 +179,25 @@ const [contractorSlaError, setContractorSlaError] =
   });
 
   useEffect(() => {
+  try {
+    const user = JSON.parse(
+      localStorage.getItem('user') || '{}',
+    );
+
+    const roles = Array.isArray(user?.roles)
+      ? user.roles
+      : [];
+
+    setIsOwner(roles.includes('OWNER'));
+  } catch (error) {
+    console.error(error);
+    setIsOwner(false);
+  } finally {
+    setBankRoleLoaded(true);
+  }
+}, []);
+
+  useEffect(() => {
   loadBankDetails();
   loadCompanySetting();
   loadDeliverySetting();
@@ -181,6 +224,41 @@ useEffect(() => {
   loadAfterSalesServices();
 }, [showHiddenAfterSalesServices]);
 
+const loadFinancialCompanies = async () => {
+  try {
+    setFinancialCompaniesLoading(true);
+    setFinancialCompaniesError('');
+
+    const res = await axios.get(
+      `${API_BASE_URL}/project/cash-management/companies`,
+      {
+        headers: headers(),
+      },
+    );
+
+    setFinancialCompanies(
+      Array.isArray(res.data)
+        ? res.data
+        : [],
+    );
+  } catch (error: any) {
+    console.error(error);
+
+    setFinancialCompaniesError(
+      error?.response?.data?.message ||
+        'Failed to load companies',
+    );
+  } finally {
+    setFinancialCompaniesLoading(false);
+  }
+};
+
+useEffect(() => {
+  if (isOwner) {
+    loadFinancialCompanies();
+  }
+}, [isOwner]);
+
   const loadBankDetails = async () => {
     try {
       setLoading(true);
@@ -202,32 +280,79 @@ useEffect(() => {
   };
 
   const saveBankDetail = async () => {
-    try {
-      setSaving(true);
+  if (!bankRoleLoaded) {
+    return;
+  }
 
-      await axios.post(
-        `${API_BASE_URL}/dealer/company-bank-detail`,
-        form,
-        {
-          headers: headers(),
-        },
-      );
+  try {
+    setSaving(true);
 
-      setForm(emptyForm);
+    const payload = {
+      ...form,
+    };
 
-      await loadBankDetails();
+    if (isOwner) {
+      if (
+        form.isOfficialCompanyAccount &&
+        !form.companyId
+      ) {
+        alert(
+          'Select a company for the official bank account',
+        );
+        return;
+      }
 
-      alert('Bank detail saved');
-    } catch (error: any) {
-      console.error(error);
-      alert(
-        error?.response?.data?.message ||
-          'Failed to save bank detail',
-      );
-    } finally {
-      setSaving(false);
+      payload.isOfficialCompanyAccount =
+        form.isOfficialCompanyAccount === true;
+
+      payload.companyId =
+        form.companyId
+          ? Number(form.companyId)
+          : null;
+    } else {
+      delete payload.companyId;
+      delete payload.isOfficialCompanyAccount;
+
+      if (isOfficialBankLocked) {
+        delete payload.accountName;
+        delete payload.bankName;
+        delete payload.accountNumber;
+        delete payload.ifsc;
+        delete payload.upiId;
+        delete payload.qrCodeUrl;
+        delete payload.isActive;
+      }
     }
-  };
+
+    await axios.post(
+      `${API_BASE_URL}/dealer/company-bank-detail`,
+      payload,
+      {
+        headers: headers(),
+      },
+    );
+
+    setForm(emptyForm);
+    setFinancialCompanySearch('');
+
+    await loadBankDetails();
+
+    if (isOwner) {
+      await loadFinancialCompanies();
+    }
+
+    alert('Bank detail saved');
+  } catch (error: any) {
+    console.error(error);
+
+    alert(
+      error?.response?.data?.message ||
+        'Failed to save bank detail',
+    );
+  } finally {
+    setSaving(false);
+  }
+};
 
   const activateBankDetail = async (id: number) => {
     try {
@@ -780,20 +905,41 @@ const toggleKitAvailability = async (kit: any) => {
   }
 };
 
-  const startEdit = (item: any) => {
-    setForm({
-      id: item.id,
-      accountName: item.accountName || '',
-      bankName: item.bankName || '',
-      accountNumber: item.accountNumber || '',
-      ifsc: item.ifsc || '',
-      upiId: item.upiId || '',
-      qrCodeUrl: item.qrCodeUrl || '',
-      isActive: item.isActive !== false,
-      visibleToDealer: item.visibleToDealer !== false,
-visibleToCustomer: item.visibleToCustomer === true,
-    });
-  };
+ const startEdit = (item: any) => {
+  setFinancialCompanySearch('');
+
+  setForm({
+    id: item.id,
+
+    accountName: item.accountName || '',
+
+    bankName: item.bankName || '',
+
+    accountNumber: item.accountNumber || '',
+
+    ifsc: item.ifsc || '',
+
+    upiId: item.upiId || '',
+
+    qrCodeUrl: item.qrCodeUrl || '',
+
+    isActive: item.isActive !== false,
+
+    visibleToDealer:
+      item.visibleToDealer !== false,
+
+    visibleToCustomer:
+      item.visibleToCustomer === true,
+
+    companyId:
+      item.companyId != null
+        ? String(item.companyId)
+        : '',
+
+    isOfficialCompanyAccount:
+      item.isOfficialCompanyAccount === true,
+  });
+};
 
   const loadPolicies = async () => {
   try {
@@ -1963,73 +2109,79 @@ const saveCleaningSetting = async () => {
               <input
                 placeholder="Account Name"
                 value={form.accountName}
+                disabled={!bankRoleLoaded || isOfficialBankLocked}
                 onChange={(e) =>
                   setForm({
                     ...form,
                     accountName: e.target.value,
                   })
                 }
-                className="w-full rounded-xl border p-3"
+                className="w-full rounded-xl border p-3 disabled:bg-gray-100 disabled:cursor-not-allowed"
               />
 
               <input
                 placeholder="Bank Name"
                 value={form.bankName}
+                disabled={!bankRoleLoaded || isOfficialBankLocked}
                 onChange={(e) =>
                   setForm({
                     ...form,
                     bankName: e.target.value,
                   })
                 }
-                className="w-full rounded-xl border p-3"
+                className="w-full rounded-xl border p-3 disabled:bg-gray-100 disabled:cursor-not-allowed"
               />
 
               <input
                 placeholder="Account Number"
                 value={form.accountNumber}
+                disabled={!bankRoleLoaded || isOfficialBankLocked}
                 onChange={(e) =>
                   setForm({
                     ...form,
                     accountNumber: e.target.value,
                   })
                 }
-                className="w-full rounded-xl border p-3"
+                className="w-full rounded-xl border p-3 disabled:bg-gray-100 disabled:cursor-not-allowed"
               />
 
               <input
                 placeholder="IFSC"
                 value={form.ifsc}
+                disabled={!bankRoleLoaded || isOfficialBankLocked}
                 onChange={(e) =>
                   setForm({
                     ...form,
                     ifsc: e.target.value,
                   })
                 }
-                className="w-full rounded-xl border p-3"
+                className="w-full rounded-xl border p-3 disabled:bg-gray-100 disabled:cursor-not-allowed"
               />
 
               <input
                 placeholder="UPI ID"
                 value={form.upiId}
+                disabled={!bankRoleLoaded || isOfficialBankLocked}
                 onChange={(e) =>
                   setForm({
                     ...form,
                     upiId: e.target.value,
                   })
                 }
-                className="w-full rounded-xl border p-3"
+                className="w-full rounded-xl border p-3 disabled:bg-gray-100 disabled:cursor-not-allowed"
               />
 
               <input
                 placeholder="QR Image URL"
                 value={form.qrCodeUrl}
+                disabled={!bankRoleLoaded || isOfficialBankLocked}
                 onChange={(e) =>
                   setForm({
                     ...form,
                     qrCodeUrl: e.target.value,
                   })
                 }
-                className="w-full rounded-xl border p-3"
+                className="w-full rounded-xl border p-3 disabled:bg-gray-100 disabled:cursor-not-allowed"
               />
 
               <div className="rounded-xl border p-3 md:col-span-2">
@@ -2038,11 +2190,16 @@ const saveCleaningSetting = async () => {
   </label>
 
   <input
-    type="file"
-    accept="image/jpeg,image/jpg,image/png,image/webp"
-    onChange={(e) => uploadPortalAssetImage(e, 'qr')}
-    className="mt-2 w-full rounded border p-2"
-  />
+  type="file"
+  accept="image/jpeg,image/jpg,image/png,image/webp"
+  disabled={
+    !bankRoleLoaded ||
+    isOfficialBankLocked ||
+    qrUploading
+  }
+  onChange={(e) => uploadPortalAssetImage(e, 'qr')}
+  className="mt-2 w-full rounded border p-2 disabled:bg-gray-100 disabled:cursor-not-allowed"
+/>
 
   {qrUploading && (
     <p className="mt-2 text-sm text-blue-600">
@@ -2061,6 +2218,161 @@ const saveCleaningSetting = async () => {
     </div>
   )}
 </div>
+
+{isOwner && (
+  <div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50 p-4">
+    <h3 className="font-bold text-gray-800">
+      Financial Account Configuration
+    </h3>
+
+    <label className="flex items-center gap-2 text-sm font-semibold">
+      <input
+        type="checkbox"
+        checked={
+          form.isOfficialCompanyAccount === true
+        }
+        onChange={(e) =>
+          setForm({
+            ...form,
+
+            isOfficialCompanyAccount:
+              e.target.checked,
+          })
+        }
+      />
+
+      Official Company Bank Account
+    </label>
+
+    {form.isOfficialCompanyAccount && (
+      <div className="space-y-2">
+        <label className="block text-sm font-semibold text-gray-700">
+          Associated Company *
+        </label>
+
+        <input
+          type="text"
+          placeholder="Search company..."
+          value={financialCompanySearch}
+          onChange={(e) =>
+            setFinancialCompanySearch(
+              e.target.value,
+            )
+          }
+          className="w-full rounded-xl border bg-white p-3"
+        />
+
+        <select
+          value={form.companyId || ''}
+          onChange={(e) =>
+            setForm({
+              ...form,
+              companyId: e.target.value,
+            })
+          }
+          disabled={financialCompaniesLoading}
+          className="w-full rounded-xl border bg-white p-3"
+        >
+          <option value="">
+            Select Company
+          </option>
+
+          {financialCompanies
+            .filter((company) => {
+              const isSelected =
+                String(company.id) ===
+                String(form.companyId);
+
+              if (isSelected) {
+                return true;
+              }
+
+              if (
+                !company.isActive ||
+                company.isHidden
+              ) {
+                return false;
+              }
+
+              const search =
+                financialCompanySearch
+                  .trim()
+                  .toLowerCase();
+
+              return [
+                company.companyName,
+                company.legalName,
+              ]
+                .filter(Boolean)
+                .join(' ')
+                .toLowerCase()
+                .includes(search);
+            })
+            .map((company) => (
+              <option
+                key={company.id}
+                value={String(company.id)}
+                disabled={
+                  !company.isActive ||
+                  company.isHidden
+                }
+              >
+                {company.companyName}
+
+                {company.legalName &&
+                company.legalName !==
+                  company.companyName
+                  ? ` (${company.legalName})`
+                  : ''}
+
+                {!company.isActive ||
+                company.isHidden
+                  ? ' — Inactive'
+                  : ''}
+              </option>
+            ))}
+        </select>
+
+        {financialCompaniesLoading && (
+          <p className="text-sm text-blue-600">
+            Loading companies...
+          </p>
+        )}
+
+        {financialCompaniesError && (
+          <div className="space-y-2">
+            <p className="text-sm text-red-600">
+              {financialCompaniesError}
+            </p>
+
+            <button
+              type="button"
+              onClick={loadFinancialCompanies}
+              className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        <p className="text-xs text-gray-600">
+          Active official bank accounts are
+          automatically available in Cash Management,
+          irrespective of Customer or Dealer Portal
+          visibility.
+        </p>
+      </div>
+    )}
+  </div>
+)}
+
+{bankRoleLoaded && isOfficialBankLocked && (
+  <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
+    This is an official company bank account.
+    Only OWNER can modify its financial details.
+    Portal visibility settings can still be updated.
+  </div>
+)}
 
               <div className="grid gap-3 md:grid-cols-2">
   <label className="flex items-center gap-2 rounded-xl border p-3 text-sm font-semibold">
@@ -2094,7 +2406,11 @@ const saveCleaningSetting = async () => {
 
               <button
                 onClick={saveBankDetail}
-                disabled={saving}
+               disabled={
+                saving ||
+               !bankRoleLoaded ||
+               qrUploading
+               }
                 className="w-full rounded-xl bg-blue-600 py-3 font-bold text-white"
               >
                 {saving ? 'Saving...' : form.id ? 'Update Payment Account' : 'Save Payment Account'}
@@ -2149,6 +2465,40 @@ const saveCleaningSetting = async () => {
                       {item.bankName}
                     </p>
 
+                    {item.isOfficialCompanyAccount === true && (
+  <div className="mt-3 space-y-1 rounded-lg border border-blue-200 bg-blue-50 p-3">
+    <p className="text-xs font-bold text-blue-700">
+      OFFICIAL COMPANY BANK ACCOUNT
+    </p>
+
+    {isOwner && item.companyId != null && (
+      <p className="text-sm font-semibold text-gray-800">
+        {
+          financialCompanies.find(
+            (company) =>
+              Number(company.id) ===
+              Number(item.companyId),
+          )?.companyName ||
+          `Company ID: ${item.companyId}`
+        }
+      </p>
+    )}
+
+    <p className="text-xs text-gray-600">
+      Account ending:{' '}
+      {item.accountNumber
+        ? String(item.accountNumber).slice(-4)
+        : 'Not recorded'}
+    </p>
+
+    <p className="text-xs font-semibold text-gray-600">
+      {item.isActive && !item.isHidden
+        ? 'Active official account'
+        : 'Inactive official account'}
+    </p>
+  </div>
+)}
+
                     <div className="mt-2 flex flex-wrap gap-2">
   {item.visibleToDealer && (
     <span className="rounded-full bg-blue-100 px-3 py-1 text-xs font-bold text-blue-700">
@@ -2177,25 +2527,31 @@ const saveCleaningSetting = async () => {
                         Edit
                       </button>
 
-                      {item.isActive ? (
-                        <button
-                          onClick={() =>
-                            deactivateBankDetail(item.id)
-                          }
-                          className="rounded-lg bg-red-600 px-3 py-2 text-sm font-semibold text-white"
-                        >
-                          Deactivate
-                        </button>
-                      ) : (
-                        <button
-                          onClick={() =>
-                            activateBankDetail(item.id)
-                          }
-                          className="rounded-lg bg-green-600 px-3 py-2 text-sm font-semibold text-white"
-                        >
-                          Activate
-                        </button>
-                      )}
+                     {bankRoleLoaded &&
+  (isOwner ||
+    item.isOfficialCompanyAccount !== true) && (
+    <>
+      {item.isActive ? (
+        <button
+          onClick={() =>
+            deactivateBankDetail(item.id)
+          }
+          className="rounded-lg bg-red-600 px-3 py-2 text-sm font-semibold text-white"
+        >
+          Deactivate
+        </button>
+      ) : (
+        <button
+          onClick={() =>
+            activateBankDetail(item.id)
+          }
+          className="rounded-lg bg-green-600 px-3 py-2 text-sm font-semibold text-white"
+        >
+          Activate
+        </button>
+      )}
+    </>
+  )}
                     </div>
                   </div>
                 ))}

@@ -67,24 +67,60 @@ listCompanyBankDetails(@Query() query: any) {
 }
 
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles('OWNER', 'ACCOUNT_MANAGER', 'TRADING_MANAGER', 'TRADING_HEAD', 'MARKETING_HEAD')
+@Roles(
+  'OWNER',
+  'ACCOUNT_MANAGER',
+  'TRADING_MANAGER',
+  'TRADING_HEAD',
+  'MARKETING_HEAD',
+)
 @Post('company-bank-detail')
-saveCompanyBankDetail(@Body() body: any) {
-  return this.dealerService.saveCompanyBankDetail(body);
+saveCompanyBankDetail(
+  @Body() body: any,
+  @CurrentUser() user: any,
+) {
+  return this.dealerService.saveCompanyBankDetail(
+    body,
+    user,
+  );
 }
 
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles('OWNER', 'ACCOUNT_MANAGER', 'TRADING_MANAGER', 'TRADING_HEAD', 'MARKETING_HEAD')
+@Roles(
+  'OWNER',
+  'ACCOUNT_MANAGER',
+  'TRADING_MANAGER',
+  'TRADING_HEAD',
+  'MARKETING_HEAD',
+)
 @Patch('company-bank-detail/:id/activate')
-activateCompanyBankDetail(@Param('id', ParseIntPipe) id: number) {
-  return this.dealerService.activateCompanyBankDetail(id);
+activateCompanyBankDetail(
+  @Param('id', ParseIntPipe) id: number,
+  @CurrentUser() user: any,
+) {
+  return this.dealerService.activateCompanyBankDetail(
+    id,
+    user,
+  );
 }
 
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles('OWNER', 'ACCOUNT_MANAGER', 'TRADING_MANAGER', 'TRADING_HEAD', 'MARKETING_HEAD')
+@Roles(
+  'OWNER',
+  'ACCOUNT_MANAGER',
+  'TRADING_MANAGER',
+  'TRADING_HEAD',
+  'MARKETING_HEAD',
+)
 @Patch('company-bank-detail/:id/deactivate')
-deactivateCompanyBankDetail(@Param('id', ParseIntPipe) id: number) {
-  return this.dealerService.deactivateCompanyBankDetail(id);
+deactivateCompanyBankDetail(
+  @Param('id', ParseIntPipe) id: number,
+  @CurrentUser() user: any,
+) {
+  return this.dealerService.deactivateCompanyBankDetail(
+    id,
+    user,
+  );
 }
 
 @UseGuards(JwtAuthGuard, RolesGuard)

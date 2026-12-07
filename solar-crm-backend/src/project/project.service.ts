@@ -6,6 +6,8 @@ import {
   Logger,
 } from '@nestjs/common';
 
+import { createHash } from 'crypto';
+
 import { Cron } from '@nestjs/schedule';
 
 import { InjectRepository } from '@nestjs/typeorm';
@@ -110,6 +112,10 @@ import { ProjectEditHistory } from './project-edit-history.entity';
 import { ProjectVendor } from './project-vendor.entity';
 
 import { ProjectVendorCompany } from './project-vendor-company.entity';
+
+import { FinancialBankAccount } from './financial-bank-account.entity';
+import { FinancialTransactionMapping } from './financial-transaction-mapping.entity';
+import { FinancialTransactionMappingHistory } from './financial-transaction-mapping-history.entity';
 
 import {
   ProjectVendorBill,
@@ -2810,6 +2816,18 @@ private readonly projectVendorRepository: Repository<ProjectVendor>,
 @InjectRepository(ProjectVendorCompany)
 private readonly projectVendorCompanyRepository:
   Repository<ProjectVendorCompany>,
+
+  @InjectRepository(FinancialBankAccount)
+private readonly financialBankAccountRepository:
+  Repository<FinancialBankAccount>,
+
+@InjectRepository(FinancialTransactionMapping)
+private readonly financialTransactionMappingRepository:
+  Repository<FinancialTransactionMapping>,
+
+@InjectRepository(FinancialTransactionMappingHistory)
+private readonly financialTransactionMappingHistoryRepository:
+  Repository<FinancialTransactionMappingHistory>,
 
 @InjectRepository(ProjectVendorBill)
 private readonly projectVendorBillRepository:
@@ -23905,6 +23923,2693 @@ async hideAccountExpense(
     expense,
   );
 }
+
+async getCashManagementCompanies() {
+  const companies =
+    await this.projectVendorCompanyRepository.find({
+      select: {
+        id: true,
+        companyName: true,
+        legalName: true,
+        isFinancialEntity: true,
+        isBillingEntity: true,
+        isActive: true,
+        isHidden: true,
+      },
+      order: {
+        companyName: 'ASC',
+        id: 'ASC',
+      },
+    });
+
+  return companies.filter(
+    (company) =>
+      company.isFinancialEntity ||
+      (company.isActive && !company.isHidden),
+  );
+}
+
+async getCashManagementBankAccounts() {
+  return this.financialBankAccountRepository.query(`
+    SELECT
+      a.id,
+      a."companyId",
+      a."displayName",
+      a."bankName",
+      a."accountHolderName",
+
+      CONCAT(
+        'XXXX',
+        RIGHT(a."accountNumber", 4)
+      ) AS "maskedAccountNumber",
+
+      a.ifsc,
+      a."isActive",
+      a.remarks,
+
+      a."sourceBankDetailId",
+
+      a."createdByName",
+      a."updatedByName",
+      a."createdAt",
+      a."updatedAt",
+
+      c."companyName",
+      c."isFinancialEntity",
+      c."isActive" AS "companyActive",
+      c."isHidden" AS "companyHidden",
+
+      (
+        a."isActive" = true
+        AND c."isFinancialEntity" = true
+        AND c."isActive" = true
+        AND c."isHidden" = false
+      ) AS "availableForMapping"
+
+    FROM financial_bank_account a
+
+    INNER JOIN project_vendor_company c
+      ON c.id = a."companyId"
+
+    ORDER BY
+      c."companyName",
+      a."displayName",
+      a.id
+  `);
+}
+
+private normalizeCashManagementMappingInput(
+  body: any,
+) {
+  const allowedSourceTypes = [
+    'PROJECT_RECEIPT',
+    'PROJECT_INSTALLMENT',
+    'PROJECT_INSTALLMENT_ADJUSTMENT',
+    'ACCOUNT_EXPENSE',
+    'DEALER_PAYMENT',
+    'CONTRACTOR_OUTSTANDING_EXPENSE',
+    'CONTRACTOR_SETTLEMENT',
+    'VENDOR_PAYMENT',
+'REWORK_PAYMENT',
+'REWORK_EXPENSE',
+'SOLAR_STORE_PAYMENT',
+'CUSTOMER_AFTER_SALES_PAYMENT',
+'CUSTOMER_CLEANING_PAYMENT',
+'CUSTOMER_INSURANCE_PAYMENT',
+'DEALER_INSURANCE_PAYMENT',
+  ];
+
+  const allowedClassifications = [
+    'CASH',
+    'COMPANY_ACCOUNT',
+    'UNCLASSIFIED',
+  ];
+
+  const sourceType = String(
+    body?.sourceType ?? '',
+  ).trim().toUpperCase();
+
+  if (!allowedSourceTypes.includes(sourceType)) {
+    throw new BadRequestException(
+      'Invalid financial transaction source',
+    );
+  }
+
+  const parseId = (
+    value: any,
+    fieldName: string,
+    required = false,
+  ): number | null => {
+    if (
+      value === undefined ||
+      value === null ||
+      value === ''
+    ) {
+      if (required) {
+        throw new BadRequestException(
+          `${fieldName} is required`,
+        );
+      }
+
+      return null;
+    }
+
+    if (
+      typeof value !== 'number' &&
+      typeof value !== 'string'
+    ) {
+      throw new BadRequestException(
+        `Invalid ${fieldName}`,
+      );
+    }
+
+    const parsed = Number(value);
+
+    if (
+      !Number.isInteger(parsed) ||
+      parsed <= 0 ||
+      parsed > 2147483647
+    ) {
+      throw new BadRequestException(
+        `Invalid ${fieldName}`,
+      );
+    }
+
+    return parsed;
+  };
+
+  const sourceId = parseId(
+    body?.sourceId,
+    'transaction ID',
+    true,
+  ) as number;
+
+  const classification = String(
+    body?.classification ?? '',
+  ).trim().toUpperCase();
+
+  if (
+    !allowedClassifications.includes(
+      classification,
+    )
+  ) {
+    throw new BadRequestException(
+      'Invalid financial classification',
+    );
+  }
+
+  const companyId = parseId(
+    body?.companyId,
+    'company ID',
+  );
+
+  const bankAccountId = parseId(
+    body?.bankAccountId,
+    'bank account ID',
+  );
+
+  if (classification === 'COMPANY_ACCOUNT') {
+    if (
+      companyId === null ||
+      bankAccountId === null
+    ) {
+      throw new BadRequestException(
+        'Company and bank account are required',
+      );
+    }
+  }
+
+  if (
+    classification !== 'COMPANY_ACCOUNT' &&
+    bankAccountId !== null
+  ) {
+    throw new BadRequestException(
+      'Bank account is allowed only for Company Account classification',
+    );
+  }
+
+  if (
+    body?.remarks != null &&
+    typeof body.remarks !== 'string'
+  ) {
+    throw new BadRequestException(
+      'Invalid remarks',
+    );
+  }
+
+  const remarks =
+    String(body?.remarks ?? '').trim() ||
+    null;
+
+  if (remarks && remarks.length > 2000) {
+    throw new BadRequestException(
+      'Remarks cannot exceed 2000 characters',
+    );
+  }
+
+  return {
+    sourceType,
+    sourceId,
+    classification,
+    companyId,
+    bankAccountId,
+    remarks,
+  };
+}
+
+private async validateCashManagementMappingDestination(
+  manager: EntityManager,
+  input: {
+    classification: string;
+    companyId: number | null;
+    bankAccountId: number | null;
+  },
+) {
+  if (input.companyId !== null) {
+    const company =
+      await manager
+        .getRepository(ProjectVendorCompany)
+        .findOne({
+          where: {
+            id: input.companyId,
+          },
+          lock: {
+            mode: 'pessimistic_read',
+          },
+        });
+
+    if (!company) {
+      throw new NotFoundException(
+        'Selected company not found',
+      );
+    }
+
+    if (!company.isFinancialEntity) {
+      throw new BadRequestException(
+        'Selected company is not registered as a financial entity',
+      );
+    }
+
+    if (
+      !company.isActive ||
+      company.isHidden
+    ) {
+      throw new BadRequestException(
+        'Selected company is inactive',
+      );
+    }
+  }
+
+  if (
+    input.classification ===
+    'COMPANY_ACCOUNT'
+  ) {
+    if (
+      input.companyId === null ||
+      input.bankAccountId === null
+    ) {
+      throw new BadRequestException(
+        'Company and bank account are required',
+      );
+    }
+
+    const bankAccount =
+      await manager
+        .getRepository(FinancialBankAccount)
+        .findOne({
+          where: {
+            id: input.bankAccountId,
+          },
+          lock: {
+            mode: 'pessimistic_read',
+          },
+        });
+
+    if (!bankAccount) {
+      throw new NotFoundException(
+        'Selected financial bank account not found',
+      );
+    }
+
+    if (
+      Number(bankAccount.companyId) !==
+      input.companyId
+    ) {
+      throw new BadRequestException(
+        'Selected bank account does not belong to the selected company',
+      );
+    }
+
+    if (!bankAccount.isActive) {
+      throw new BadRequestException(
+        'Selected financial bank account is inactive',
+      );
+    }
+  }
+}
+
+private async saveCashManagementMapping(
+  manager: EntityManager,
+  input: ReturnType<
+    ProjectService['normalizeCashManagementMappingInput']
+  >,
+  user: any,
+) {
+  const mappingRepository =
+    manager.getRepository(
+      FinancialTransactionMapping,
+    );
+
+  const historyRepository =
+    manager.getRepository(
+      FinancialTransactionMappingHistory,
+    );
+
+  const existing =
+    await mappingRepository.findOne({
+      where: {
+        sourceType: input.sourceType,
+        sourceId: input.sourceId,
+      },
+      lock: {
+        mode: 'pessimistic_write',
+      },
+    });
+
+  const previousClassification =
+    existing?.classification ?? null;
+
+  const previousCompanyId =
+    existing?.companyId ?? null;
+
+  const previousBankAccountId =
+    existing?.bankAccountId ?? null;
+
+  const previousRemarks =
+    existing?.remarks ?? null;
+
+  const isUnchanged =
+    existing &&
+    previousClassification ===
+      input.classification &&
+    previousCompanyId ===
+      input.companyId &&
+    previousBankAccountId ===
+      input.bankAccountId &&
+    previousRemarks === input.remarks;
+
+  if (isUnchanged) {
+    return {
+      changed: false,
+      action: 'UNCHANGED',
+      mapping: existing,
+    };
+  }
+
+  await this.validateCashManagementMappingDestination(
+    manager,
+    input,
+  );
+
+  const userId = Number(user?.id);
+
+  if (
+    !Number.isInteger(userId) ||
+    userId <= 0
+  ) {
+    throw new BadRequestException(
+      'Invalid authenticated user',
+    );
+  }
+
+  const userName =
+    String(user?.name ?? '').trim();
+
+  const action = existing
+    ? 'UPDATED'
+    : 'CREATED';
+
+  const mapping =
+    existing ??
+    mappingRepository.create({
+      sourceType: input.sourceType,
+      sourceId: input.sourceId,
+    });
+
+  mapping.classification =
+    input.classification;
+
+  mapping.companyId =
+    input.companyId;
+
+  mapping.bankAccountId =
+    input.bankAccountId;
+
+  mapping.remarks =
+    input.remarks;
+
+  mapping.mappedBy = userId;
+
+  mapping.mappedByName = userName;
+
+  mapping.mappedAt = new Date();
+
+  const savedMapping =
+    await mappingRepository.save(mapping);
+
+  const history =
+    historyRepository.create({
+      mappingId: savedMapping.id,
+
+      sourceType: input.sourceType,
+
+      sourceId: input.sourceId,
+
+      action,
+
+      previousClassification,
+
+      newClassification:
+        input.classification,
+
+      previousCompanyId,
+
+      newCompanyId:
+        input.companyId,
+
+      previousBankAccountId,
+
+      newBankAccountId:
+        input.bankAccountId,
+
+      remarks: input.remarks,
+
+      changedBy: userId,
+
+      changedByName: userName,
+    });
+
+  await historyRepository.save(history);
+
+  return {
+    changed: true,
+    action,
+    mapping: savedMapping,
+  };
+}
+
+private async runCashManagementMappingTransaction<T>(
+  operation: (
+    manager: EntityManager,
+  ) => Promise<T>,
+): Promise<T> {
+  const maxAttempts = 3;
+
+  for (
+    let attempt = 1;
+    attempt <= maxAttempts;
+    attempt++
+  ) {
+    try {
+      return await this.financialTransactionMappingRepository
+        .manager.transaction(
+  'READ COMMITTED',
+  async (manager) => {
+            await manager.query(`
+              SELECT pg_advisory_xact_lock(417129, 1)
+            `);
+
+            return operation(manager);
+          },
+        );
+    } catch (error: any) {
+      const errorCode = String(
+        error?.driverError?.code ??
+        error?.code ??
+        '',
+      );
+
+      const isRetryable =
+        errorCode === '40001' ||
+        errorCode === '40P01';
+
+      if (
+        !isRetryable ||
+        attempt === maxAttempts
+      ) {
+        throw error;
+      }
+
+      await new Promise<void>(
+        (resolve) =>
+          setTimeout(
+            resolve,
+            attempt * 100,
+          ),
+      );
+    }
+  }
+
+  throw new Error(
+    'Financial mapping transaction could not be completed',
+  );
+}
+
+async mapCashManagementTransaction(
+  body: any,
+  user: any,
+) {
+  const input =
+    this.normalizeCashManagementMappingInput(
+      body,
+    );
+
+  return this.runCashManagementMappingTransaction(
+  async (manager) => {
+
+        const transactions =
+          await this.queryCashManagementTransactions(
+            manager,
+            [
+              {
+                sourceType: input.sourceType,
+                sourceId: input.sourceId,
+              },
+            ],
+          );
+
+        if (transactions.length === 0) {
+          throw new NotFoundException(
+            'Financial transaction not found or no longer eligible for classification',
+          );
+        }
+
+        if (transactions.length !== 1) {
+          throw new BadRequestException(
+            'Duplicate financial transaction detected',
+          );
+        }
+
+        const transaction = transactions[0];
+
+        if (
+          !['APPROVED', 'PENDING'].includes(
+            String(
+              transaction.effectiveApprovalStatus,
+            ),
+          )
+        ) {
+          throw new BadRequestException(
+            'Transaction is not eligible for classification',
+          );
+        }
+
+        const result =
+          await this.saveCashManagementMapping(
+            manager,
+            input,
+            user,
+          );
+
+        return {
+          success: true,
+
+          sourceType: input.sourceType,
+
+          sourceId: input.sourceId,
+
+          ...result,
+        };
+      },
+    );
+}
+
+async bulkMapCashManagementTransactions(
+  body: any,
+  user: any,
+) {
+  const sources = body?.transactions;
+
+  if (
+    !Array.isArray(sources) ||
+    sources.length === 0
+  ) {
+    throw new BadRequestException(
+      'Select at least one financial transaction',
+    );
+  }
+
+  if (sources.length > 500) {
+    throw new BadRequestException(
+      'A maximum of 500 transactions can be classified at once',
+    );
+  }
+
+  const uniqueInputs = new Map<
+    string,
+    ReturnType<
+      ProjectService['normalizeCashManagementMappingInput']
+    >
+  >();
+
+  for (const source of sources) {
+    const input =
+      this.normalizeCashManagementMappingInput({
+        sourceType: source?.sourceType,
+
+        sourceId: source?.sourceId,
+
+        classification:
+          body.classification,
+
+        companyId:
+          body.companyId,
+
+        bankAccountId:
+          body.bankAccountId,
+
+        remarks:
+          body.remarks,
+      });
+
+    const key =
+      `${input.sourceType}:${input.sourceId}`;
+
+    uniqueInputs.set(
+      key,
+      input,
+    );
+  }
+
+  const inputs = Array.from(
+    uniqueInputs.values(),
+  );
+
+  const previewOnly =
+  body?.previewOnly === true;
+
+const confirmOverwrite =
+  body?.confirmOverwrite === true;
+
+  return this.runCashManagementMappingTransaction(
+    async (manager) => {
+      const transactions =
+        await this.queryCashManagementTransactions(
+          manager,
+          inputs.map((input) => ({
+            sourceType: input.sourceType,
+            sourceId: input.sourceId,
+          })),
+        );
+
+      const eligibleTransactions =
+        new Map<string, any>();
+
+      for (const transaction of transactions) {
+        const key =
+          `${transaction.sourceType}:${transaction.sourceId}`;
+
+        if (
+          eligibleTransactions.has(key)
+        ) {
+          throw new BadRequestException(
+            `Duplicate financial transaction detected: ${key}`,
+          );
+        }
+
+        eligibleTransactions.set(
+          key,
+          transaction,
+        );
+      }
+
+      const invalidTransactions =
+        inputs.filter((input) => {
+          const key =
+            `${input.sourceType}:${input.sourceId}`;
+
+          const transaction =
+            eligibleTransactions.get(key);
+
+          return (
+            !transaction ||
+            !['APPROVED', 'PENDING'].includes(
+              String(
+                transaction.effectiveApprovalStatus,
+              ),
+            )
+          );
+        });
+
+      if (invalidTransactions.length > 0) {
+        throw new BadRequestException({
+          message:
+            'Some selected transactions are no longer eligible for classification',
+
+          invalidTransactions:
+            invalidTransactions.map(
+              (input) => ({
+                sourceType:
+                  input.sourceType,
+
+                sourceId:
+                  input.sourceId,
+              }),
+            ),
+        });
+      }
+
+      const existingMappings =
+  await manager
+    .getRepository(FinancialTransactionMapping)
+    .find({
+      where: inputs.map((input) => ({
+        sourceType: input.sourceType,
+        sourceId: input.sourceId,
+      })),
+    });
+
+const existingMappingBySource =
+  new Map<string, FinancialTransactionMapping>();
+
+for (const mapping of existingMappings) {
+  existingMappingBySource.set(
+    `${mapping.sourceType}:${mapping.sourceId}`,
+    mapping,
+  );
+}
+
+let previewCreatedCount = 0;
+let previewUpdatedCount = 0;
+let previewUnchangedCount = 0;
+
+let totalIncoming = 0;
+let totalOutgoing = 0;
+
+const previewResults: any[] = [];
+
+for (const input of inputs) {
+  const key =
+    `${input.sourceType}:${input.sourceId}`;
+
+  const transaction =
+    eligibleTransactions.get(key);
+
+  const existing =
+    existingMappingBySource.get(key);
+
+  const amount =
+    Number(transaction.amount || 0);
+
+  if (transaction.direction === 'INCOMING') {
+    totalIncoming += amount;
+  } else if (
+    transaction.direction === 'OUTGOING'
+  ) {
+    totalOutgoing += amount;
+  }
+
+  const isUnchanged =
+    existing &&
+    existing.classification ===
+      input.classification &&
+    (existing.companyId ?? null) ===
+      input.companyId &&
+    (existing.bankAccountId ?? null) ===
+      input.bankAccountId &&
+    (existing.remarks ?? null) ===
+      input.remarks;
+
+  const action = !existing
+    ? 'CREATED'
+    : isUnchanged
+      ? 'UNCHANGED'
+      : 'UPDATED';
+
+  if (action === 'CREATED') {
+    previewCreatedCount++;
+  } else if (action === 'UPDATED') {
+    previewUpdatedCount++;
+  } else {
+    previewUnchangedCount++;
+  }
+
+  previewResults.push({
+    sourceType: input.sourceType,
+
+    sourceId: input.sourceId,
+
+    direction: transaction.direction,
+
+    amount,
+
+    effectiveApprovalStatus:
+      transaction.effectiveApprovalStatus,
+
+    action,
+
+    previousClassification:
+      existing?.classification ?? null,
+
+    previousCompanyId:
+      existing?.companyId ?? null,
+
+    previousBankAccountId:
+      existing?.bankAccountId ?? null,
+
+    previousRemarks:
+      existing?.remarks ?? null,
+
+    newClassification:
+      input.classification,
+
+    newCompanyId:
+      input.companyId,
+
+    newBankAccountId:
+      input.bankAccountId,
+
+    newRemarks:
+      input.remarks,
+  });
+}
+
+if (
+  previewCreatedCount +
+    previewUpdatedCount >
+  0
+) {
+  await this.validateCashManagementMappingDestination(
+    manager,
+    inputs[0],
+  );
+}
+
+const fingerprintPayload = {
+  version: 1,
+
+  destination: {
+    classification:
+      inputs[0].classification,
+
+    companyId:
+      inputs[0].companyId,
+
+    bankAccountId:
+      inputs[0].bankAccountId,
+
+    remarks:
+      inputs[0].remarks,
+  },
+
+  transactions: previewResults
+    .map((result) => {
+      const key =
+        `${result.sourceType}:${result.sourceId}`;
+
+      const existing =
+        existingMappingBySource.get(key);
+
+      const transaction =
+        eligibleTransactions.get(key);
+
+      return {
+        ...result,
+
+        mappingId:
+          existing?.id ?? null,
+
+        mappingUpdatedAt:
+          existing?.updatedAt ?? null,
+
+        transactionDate:
+          transaction?.transactionDate ?? null,
+
+        paymentMode:
+          transaction?.paymentMode ?? null,
+
+        paymentStatus:
+          transaction?.paymentStatus ?? null,
+
+        originalApprovalStatus:
+          transaction?.originalApprovalStatus ?? null,
+      };
+    })
+    .sort((a, b) => {
+      const keyA =
+        `${a.sourceType}:${a.sourceId}`;
+
+      const keyB =
+        `${b.sourceType}:${b.sourceId}`;
+
+      return keyA.localeCompare(keyB);
+    }),
+};
+
+const previewFingerprint =
+  createHash('sha256')
+    .update(
+      JSON.stringify(fingerprintPayload),
+    )
+    .digest('hex');
+
+const preview = {
+  previewFingerprint,
+
+  requestedCount: sources.length,
+
+  uniqueTransactionCount:
+    inputs.length,
+
+  duplicateSelectionCount:
+    sources.length - inputs.length,
+
+  createdCount:
+    previewCreatedCount,
+
+  updatedCount:
+    previewUpdatedCount,
+
+  unchangedCount:
+    previewUnchangedCount,
+
+  totalChanged:
+    previewCreatedCount +
+    previewUpdatedCount,
+
+  totalIncoming:
+    Number(totalIncoming.toFixed(2)),
+
+  totalOutgoing:
+    Number(totalOutgoing.toFixed(2)),
+
+  requiresOverwriteConfirmation:
+    previewUpdatedCount > 0,
+
+  results: previewResults,
+};
+
+if (previewOnly) {
+  return {
+    success: true,
+    previewOnly: true,
+    ...preview,
+  };
+}
+
+const submittedFingerprint =
+  String(
+    body?.previewFingerprint ?? '',
+  ).trim();
+
+if (
+  !submittedFingerprint ||
+  submittedFingerprint !==
+    previewFingerprint
+) {
+  throw new BadRequestException({
+    message:
+      'Financial transaction details or classifications have changed. Review the latest preview before confirming.',
+
+    previewRequired: true,
+
+    preview,
+  });
+}
+
+if (
+  previewUpdatedCount > 0 &&
+  !confirmOverwrite
+) {
+  throw new BadRequestException({
+    message:
+      'Existing financial mappings will be overwritten. Confirmation is required.',
+
+    confirmationRequired: true,
+
+    preview,
+  });
+}
+
+      let createdCount = 0;
+      let updatedCount = 0;
+      let unchangedCount = 0;
+
+      const results: any[] = [];
+
+      for (const input of inputs) {
+        const result =
+          await this.saveCashManagementMapping(
+            manager,
+            input,
+            user,
+          );
+
+        if (result.action === 'CREATED') {
+          createdCount++;
+        } else if (
+          result.action === 'UPDATED'
+        ) {
+          updatedCount++;
+        } else {
+          unchangedCount++;
+        }
+
+        results.push({
+          sourceType: input.sourceType,
+
+          sourceId: input.sourceId,
+
+          mappingId: result.mapping.id,
+
+          action: result.action,
+        });
+      }
+
+      return {
+        success: true,
+
+        requestedCount:
+          sources.length,
+
+        uniqueTransactionCount:
+          inputs.length,
+
+        duplicateSelectionCount:
+          sources.length - inputs.length,
+
+        createdCount,
+
+        updatedCount,
+
+        unchangedCount,
+
+        totalChanged:
+          createdCount + updatedCount,
+
+        results,
+      };
+    },
+  );
+}
+
+async getCashManagementMappingHistory(
+  sourceType: string,
+  sourceId: number,
+) {
+  const input =
+    this.normalizeCashManagementMappingInput({
+      sourceType,
+      sourceId,
+      classification: 'UNCLASSIFIED',
+    });
+
+  const history =
+    await this.financialTransactionMappingHistoryRepository.query(
+      `
+      SELECT
+        h.*,
+
+        pc."companyName"
+          AS "previousCompanyName",
+
+        nc."companyName"
+          AS "newCompanyName",
+
+        pb."displayName"
+          AS "previousBankAccountName",
+
+        nb."displayName"
+          AS "newBankAccountName",
+
+        CASE
+          WHEN pb.id IS NOT NULL
+          THEN CONCAT(
+            'XXXX',
+            RIGHT(pb."accountNumber", 4)
+          )
+          ELSE NULL
+        END AS "previousMaskedAccountNumber",
+
+        CASE
+          WHEN nb.id IS NOT NULL
+          THEN CONCAT(
+            'XXXX',
+            RIGHT(nb."accountNumber", 4)
+          )
+          ELSE NULL
+        END AS "newMaskedAccountNumber"
+
+      FROM financial_transaction_mapping_history h
+
+      LEFT JOIN project_vendor_company pc
+        ON pc.id = h."previousCompanyId"
+
+      LEFT JOIN project_vendor_company nc
+        ON nc.id = h."newCompanyId"
+
+      LEFT JOIN financial_bank_account pb
+        ON pb.id = h."previousBankAccountId"
+
+      LEFT JOIN financial_bank_account nb
+        ON nb.id = h."newBankAccountId"
+
+      WHERE
+        h."sourceType" = $1
+        AND h."sourceId" = $2
+
+      ORDER BY
+        h."createdAt" DESC,
+        h.id DESC
+      `,
+      [
+        input.sourceType,
+        input.sourceId,
+      ],
+    );
+
+  const currentMapping =
+    await this.financialTransactionMappingRepository.findOne({
+      where: {
+        sourceType: input.sourceType,
+        sourceId: input.sourceId,
+      },
+    });
+
+  return {
+    sourceType: input.sourceType,
+
+    sourceId: input.sourceId,
+
+    currentMapping,
+
+    totalHistoryRecords:
+      history.length,
+
+    history,
+  };
+}
+
+private async queryCashManagementTransactions(
+  manager?: EntityManager,
+  sources?: {
+    sourceType: string;
+    sourceId: number;
+  }[],
+): Promise<any[]> {
+  if (sources && sources.length === 0) {
+    return [];
+  }
+
+  const parameters: any[] = [];
+
+  let sourceFilter = '';
+
+  if (sources) {
+    parameters.push(
+      sources.map((source) => source.sourceType),
+      sources.map((source) => source.sourceId),
+    );
+
+    sourceFilter = `
+      WHERE EXISTS (
+        SELECT 1
+        FROM UNNEST(
+          $1::text[],
+          $2::integer[]
+        ) AS selected("sourceType", "sourceId")
+        WHERE
+          selected."sourceType" = t."sourceType"
+          AND selected."sourceId" = t."sourceId"
+      )
+    `;
+  }
+
+  const query = `
+    WITH receipt_totals AS (
+  SELECT
+    r."installmentId",
+    COUNT(*) AS receipt_count,
+    SUM(r."receivedAmount"::numeric) AS receipt_amount
+
+  FROM project_payment_receipts r
+
+  INNER JOIN project_payment_installments i
+    ON i.id = r."installmentId"
+
+  WHERE
+    r."isHidden" = false
+    AND i."isHidden" = false
+    AND r."receivedAmount" > 0
+    AND r."approvalStatus" IN (
+  'APPROVED',
+  'PENDING'
+)
+AND i."approvalStatus" IN (
+  'APPROVED',
+  'PENDING'
+)
+
+  GROUP BY r."installmentId"
+),
+
+contractor_settlement_totals AS (
+  SELECT
+    s."expenseId",
+
+    COUNT(*) AS settlement_count,
+
+    COALESCE(
+      SUM(s."grossAmount"::numeric),
+      0
+    ) AS gross_settled_amount,
+
+    COALESCE(
+      SUM(s."penaltyDeduction"::numeric),
+      0
+    ) AS penalty_deduction,
+
+    COALESCE(
+      SUM(s."netPaidAmount"::numeric),
+      0
+    ) AS net_paid_amount
+
+  FROM project_contractor_payment_settlement s
+
+  WHERE s.status = 'CONFIRMED'
+    AND s."reversedAt" IS NULL
+
+  GROUP BY s."expenseId"
+),
+
+payment_transactions AS (
+
+        SELECT
+          'PROJECT_RECEIPT'::text AS "sourceType",
+          r.id AS "sourceId",
+          'INCOMING'::text AS "direction",
+          r."projectId" AS "projectId",
+          r."receivedAmount"::numeric AS "amount",
+          r."paymentDate"::timestamp AS "transactionDate",
+          r."collectedBy" AS "employeeId",
+          r."collectedByName"::text AS "employeeName",
+          r."paymentMode"::text AS "paymentMode",
+          COALESCE(
+            r.remarks,
+            'Customer project payment'
+          )::text AS "description"
+
+        FROM project_payment_receipts r
+
+        INNER JOIN project_payment_installments i
+          ON i.id = r."installmentId"
+
+        WHERE
+          r."isHidden" = false
+          AND i."isHidden" = false
+          AND r."receivedAmount" > 0
+          AND r."approvalStatus" IN (
+  'APPROVED',
+  'PENDING'
+)
+AND i."approvalStatus" IN (
+  'APPROVED',
+  'PENDING'
+)
+
+        UNION ALL
+
+SELECT
+  'PROJECT_INSTALLMENT'::text,
+  i.id,
+  'INCOMING'::text,
+  i."projectId",
+  i."paidAmount"::numeric,
+  COALESCE(
+    i."paidDate"::timestamp,
+    i."approvedAt"::timestamp,
+    i."createdAt"::timestamp
+  ),
+  i."collectedBy",
+  i."collectedByName"::text,
+  i."paymentMode"::text,
+  CONCAT(
+    'Historical customer payment - Installment #',
+    i.id
+  )::text
+
+FROM project_payment_installments i
+
+LEFT JOIN receipt_totals rt
+  ON rt."installmentId" = i.id
+
+WHERE
+  i."isHidden" = false
+  AND i."approvalStatus" IN (
+    'APPROVED',
+    'PENDING'
+  )
+  AND i."paidAmount" > 0
+  AND rt."installmentId" IS NULL
+
+UNION ALL
+
+SELECT
+  'PROJECT_INSTALLMENT_ADJUSTMENT'::text,
+  i.id,
+  'INCOMING'::text,
+  i."projectId",
+  (
+    i."paidAmount"::numeric -
+    rt.receipt_amount
+  )::numeric,
+  COALESCE(
+    i."paidDate"::timestamp,
+    i."approvedAt"::timestamp,
+    i."createdAt"::timestamp
+  ),
+  i."collectedBy",
+  i."collectedByName"::text,
+  NULL::text,
+  CONCAT(
+    'Installment receipt shortfall - Installment #',
+    i.id,
+    ' - Payment mode unverified'
+  )::text
+
+FROM project_payment_installments i
+
+INNER JOIN receipt_totals rt
+  ON rt."installmentId" = i.id
+
+WHERE
+  i."isHidden" = false
+  AND i."approvalStatus" IN (
+    'APPROVED',
+    'PENDING'
+  )
+  AND i."paidAmount" > 0
+  AND (
+    i."paidAmount"::numeric -
+    rt.receipt_amount
+  ) > 0.01
+
+UNION ALL
+
+SELECT
+  'ACCOUNT_EXPENSE'::text AS "sourceType",
+          e.id AS "sourceId",
+          'OUTGOING'::text AS "direction",
+          e."projectId" AS "projectId",
+          COALESCE(
+            NULLIF(e."totalAmount", 0),
+            e.amount
+          )::numeric AS "amount",
+          COALESCE(
+            e."expenseDate"::timestamp,
+            e."createdAt"
+          ) AS "transactionDate",
+          e."createdBy" AS "employeeId",
+          e."createdByName"::text AS "employeeName",
+          e."paymentMode"::text AS "paymentMode",
+          COALESCE(
+            e.purpose,
+            e."expenseHead",
+            e.remarks,
+            'Account expense'
+          )::text AS "description"
+
+        FROM project_account_expense e
+
+WHERE
+  e."isHidden" = false
+  AND e."approvalStatus" IN (
+    'APPROVED',
+    'PENDING'
+  )
+  AND e."expenseType" <> 'CONTRACTOR_PAYMENT'
+  AND COALESCE(
+    NULLIF(e."totalAmount", 0),
+    e.amount
+  ) > 0
+
+  AND NOT EXISTS (
+    SELECT 1
+    FROM project_vendor_payment v
+
+    WHERE
+      v."isHidden" = false
+      AND v.amount > 0
+
+      AND NULLIF(
+        TRIM(e."paymentReference"), ''
+      ) IS NOT NULL
+
+      AND UPPER(TRIM(e."paymentReference")) NOT IN (
+        'CASH',
+        'UPI',
+        'ONLINE',
+        'BANK_TRANSFER',
+        'CHEQUE',
+        'OTHER',
+        'NA',
+        'N/A',
+        '-'
+      )
+
+      AND LOWER(TRIM(e."paymentReference")) =
+          LOWER(TRIM(v."transactionId"))
+
+      AND NULLIF(
+        TRIM(e."vendorName"), ''
+      ) IS NOT NULL
+
+      AND LOWER(TRIM(e."vendorName")) =
+          LOWER(TRIM(v."vendorName"))
+
+      AND e."expenseDate"::date =
+          v."paymentDate"::date
+
+      AND UPPER(TRIM(e."paymentMode")) =
+          UPPER(TRIM(v."paymentMode"::text))
+
+      AND ROUND(
+        COALESCE(
+          NULLIF(e."totalAmount", 0),
+          e.amount
+        )::numeric,
+        2
+      ) = ROUND(v.amount::numeric, 2)
+  )
+
+        UNION ALL
+
+        SELECT
+          'DEALER_PAYMENT'::text,
+          d.id,
+          'INCOMING'::text,
+          NULL::integer,
+          d.amount::numeric,
+          d."createdAt"::timestamp,
+          d."createdBy",
+          d."createdByName"::text,
+          d."paymentMode"::text,
+          CONCAT(
+            'Dealer payment - ',
+            d."dealerName"
+          )::text
+
+        FROM project_dealer_payment d
+
+        WHERE
+  d.status IN (
+    'APPROVED',
+    'PENDING'
+  )
+  AND d.amount > 0
+
+        UNION ALL
+
+        SELECT
+          'CONTRACTOR_SETTLEMENT'::text,
+          s.id,
+          'OUTGOING'::text,
+          s."projectId",
+          s."netPaidAmount"::numeric,
+          s."confirmedAt"::timestamp,
+          s."confirmedBy",
+          NULL::text,
+          s."paymentMode"::text,
+          CONCAT(
+            'Contractor settlement #',
+            s.id
+          )::text
+
+       FROM project_contractor_payment_settlement s
+
+INNER JOIN project_account_expense ce
+  ON ce.id = s."expenseId"
+
+WHERE
+  s.status = 'CONFIRMED'
+  AND s."reversedAt" IS NULL
+  AND s."netPaidAmount" > 0
+  AND ce."isHidden" = false
+  AND ce."approvalStatus" = 'APPROVED'
+
+          UNION ALL
+
+SELECT
+  'CONTRACTOR_OUTSTANDING_EXPENSE'::text,
+  e.id,
+  'OUTGOING'::text,
+  e."projectId",
+
+  (
+    COALESCE(
+      NULLIF(e."totalAmount", 0),
+      e.amount
+    )::numeric
+    -
+    COALESCE(
+      cs.gross_settled_amount,
+      0
+    )
+  )::numeric,
+
+  COALESCE(
+    e."expenseDate"::timestamp,
+    e."createdAt"
+  ),
+
+  e."createdBy",
+  e."createdByName"::text,
+  e."paymentMode"::text,
+
+  CONCAT(
+    'Outstanding contractor expense #',
+    e.id,
+    ' - ',
+    COALESCE(
+      e.purpose,
+      e.remarks,
+      'Contractor payment'
+    )
+  )::text
+
+FROM project_account_expense e
+
+LEFT JOIN contractor_settlement_totals cs
+  ON cs."expenseId" = e.id
+
+WHERE e."isHidden" = false
+
+  AND e."expenseType" = 'CONTRACTOR_PAYMENT'
+
+  AND e."approvalStatus" IN (
+    'APPROVED',
+    'PENDING'
+  )
+
+  AND (
+    COALESCE(
+      NULLIF(e."totalAmount", 0),
+      e.amount
+    )::numeric
+    -
+    COALESCE(
+      cs.gross_settled_amount,
+      0
+    )
+  ) > 0.01
+
+        UNION ALL
+
+        SELECT
+          'VENDOR_PAYMENT'::text,
+          v.id,
+          'OUTGOING'::text,
+          NULL::integer,
+          v.amount::numeric,
+          v."paymentDate"::timestamp,
+          v."createdBy",
+          v."createdByName"::text,
+          v."paymentMode"::text,
+          CONCAT(
+            'Vendor payment - ',
+            v."vendorName"
+          )::text
+
+        FROM project_vendor_payment v
+
+        WHERE
+          v."isHidden" = false
+          AND v.amount > 0
+
+        UNION ALL
+
+        SELECT
+          'REWORK_PAYMENT'::text,
+          r.id,
+          'INCOMING'::text,
+          r."projectId",
+          r.amount::numeric,
+          r."paymentDate"::timestamp,
+          r."collectedBy",
+          r."collectedByName"::text,
+          r."paymentMode"::text,
+          COALESCE(
+            r.remarks,
+            'Project rework payment'
+          )::text
+
+        FROM project_rework_payment r
+
+WHERE
+  r."isHidden" = false
+  AND r.amount > 0
+
+UNION ALL
+
+SELECT
+  'REWORK_EXPENSE'::text,
+  re.id,
+  'OUTGOING'::text,
+  re."projectId",
+  re.amount::numeric,
+  COALESCE(
+    re."expenseDate"::timestamp,
+    re."createdAt"::timestamp
+  ),
+  re."createdBy",
+  re."createdByName"::text,
+  NULL::text,
+  CONCAT_WS(
+    ' - ',
+    'Rework expense',
+    re.category::text,
+    NULLIF(TRIM(re.description), ''),
+    NULLIF(TRIM(re.remarks), '')
+  )::text
+
+FROM project_rework_expense re
+
+WHERE
+  re."isHidden" = false
+  AND re.amount > 0
+
+UNION ALL
+
+SELECT
+  'SOLAR_STORE_PAYMENT'::text,
+          s.id,
+          'INCOMING'::text,
+          NULL::integer,
+          s.amount::numeric,
+          s."paymentDate"::timestamp,
+          s."receivedBy",
+          s."receivedByName"::text,
+          s."paymentMode"::text,
+          CONCAT(
+            'Solar Store onboarding payment #',
+            s."solarStoreId"
+          )::text
+
+               FROM solar_store_onboarding_payment s
+
+        WHERE
+          s.amount > 0
+
+UNION ALL
+
+SELECT
+  'CUSTOMER_AFTER_SALES_PAYMENT'::text,
+  a.id,
+  'INCOMING'::text,
+  a."projectId",
+  g.amount::numeric,
+  g."paidAt"::timestamp,
+  NULL::integer,
+  'ICICI Payment Gateway'::text,
+  g."paymentMode"::text,
+  CONCAT_WS(
+    ' - ',
+    'Customer after-sales payment',
+    a."serviceName",
+    CONCAT('Request #', a.id)
+  )::text
+
+FROM customer_after_sales_request a
+
+INNER JOIN icici_payment_transaction g
+  ON g."merchantTxnNo" = a."gatewayOrderId"
+  AND g.purpose::text = 'CUSTOMER_AFTER_SALES'
+  AND g."merchantAccount"::text = 'SOLARS'
+  AND g.status::text = 'SUCCESS'
+  AND g.amount = a."servicePrice"::numeric
+  AND g."customerId" = a."customerId"
+
+WHERE
+  a."isHidden" = false
+  AND a."paymentStatus"::text = 'PAID'
+  AND a."paidAt" IS NOT NULL
+  AND g."paidAt" IS NOT NULL
+  AND g.amount > 0
+
+UNION ALL
+
+SELECT
+  'CUSTOMER_CLEANING_PAYMENT'::text,
+  cl.id,
+  'INCOMING'::text,
+  cl."projectId",
+  g.amount::numeric,
+  g."paidAt"::timestamp,
+  NULL::integer,
+  'ICICI Payment Gateway'::text,
+  g."paymentMode"::text,
+  CONCAT(
+    'Customer cleaning service payment #',
+    cl.id
+  )::text
+
+FROM customer_cleaning_checkout cl
+
+INNER JOIN icici_payment_transaction g
+  ON g."merchantTxnNo" = cl."gatewayOrderId"
+  AND g.purpose::text = 'CUSTOMER_CLEANING'
+  AND g."merchantAccount"::text = 'SOLARS'
+  AND g.status::text = 'SUCCESS'
+  AND g.amount = cl."serviceCharge"::numeric
+  AND g."customerId" = cl."customerId"
+  AND g."referenceId" = cl.id
+
+WHERE
+  cl."paidAt" IS NOT NULL
+  AND g."paidAt" IS NOT NULL
+  AND g.amount > 0
+
+UNION ALL
+
+SELECT
+  'CUSTOMER_INSURANCE_PAYMENT'::text,
+  ins.id,
+  'INCOMING'::text,
+  ins."projectId",
+  g.amount::numeric,
+  g."paidAt"::timestamp,
+  NULL::integer,
+  'ICICI Payment Gateway'::text,
+  g."paymentMode"::text,
+  CONCAT(
+    'Customer insurance payment #',
+    ins.id
+  )::text
+
+FROM project_insurance_request ins
+
+INNER JOIN icici_payment_transaction g
+  ON g."merchantTxnNo" = ins."gatewayOrderId"
+  AND g.purpose::text = 'CUSTOMER_INSURANCE'
+  AND g."merchantAccount"::text = 'SOLARS'
+  AND g.status::text = 'SUCCESS'
+  AND g.amount = ins."payableAmount"::numeric
+  AND g."customerId" = ins."customerId"
+  AND g."referenceId" = ins.id
+
+WHERE
+  ins."isHidden" = false
+  AND ins.source::text = 'CUSTOMER'
+  AND ins."paymentStatus"::text = 'PAID'
+  AND ins."paidAt" IS NOT NULL
+  AND g."paidAt" IS NOT NULL
+  AND g.amount > 0
+
+UNION ALL
+
+SELECT
+  'DEALER_INSURANCE_PAYMENT'::text,
+  ins.id,
+  'INCOMING'::text,
+  ins."projectId",
+  g.amount::numeric,
+  g."paidAt"::timestamp,
+  NULL::integer,
+  'ICICI Payment Gateway'::text,
+  g."paymentMode"::text,
+  CONCAT_WS(
+    ' - ',
+    'Dealer insurance payment',
+    ins."dealerName",
+    CONCAT('Request #', ins.id)
+  )::text
+
+FROM project_insurance_request ins
+
+INNER JOIN icici_payment_transaction g
+  ON g."merchantTxnNo" = ins."gatewayOrderId"
+  AND g.purpose::text = 'DEALER_INSURANCE'
+  AND g."merchantAccount"::text = 'TRADING'
+  AND g.status::text = 'SUCCESS'
+  AND g.amount = ins."payableAmount"::numeric
+  AND g."dealerId" = ins."dealerId"
+  AND g."referenceId" = ins.id
+
+WHERE
+  ins."isHidden" = false
+  AND ins.source::text = 'DEALER'
+  AND ins."paymentStatus"::text = 'PAID'
+  AND ins."paidAt" IS NOT NULL
+  AND g."paidAt" IS NOT NULL
+  AND g.amount > 0
+
+      )
+
+     SELECT
+  t.*,
+
+  CASE
+  WHEN t."sourceType" = 'PROJECT_INSTALLMENT'
+    THEN 'NO_RECEIPTS'
+
+  WHEN t."sourceType" = 'PROJECT_INSTALLMENT_ADJUSTMENT'
+    THEN 'RECEIPTS_SHORT'
+
+  WHEN t."sourceType" = 'PROJECT_RECEIPT'
+    AND (
+      COALESCE(prt.receipt_amount, 0) -
+      COALESCE(pri."paidAmount"::numeric, 0)
+    ) > 0.01
+    THEN 'RECEIPTS_EXCEED_INSTALLMENT'
+
+  ELSE NULL
+END AS "receiptCoverageWarning",
+
+CASE
+  WHEN t."sourceType" = 'PROJECT_RECEIPT'
+    THEN pri.id
+
+  WHEN t."sourceType" IN (
+    'PROJECT_INSTALLMENT',
+    'PROJECT_INSTALLMENT_ADJUSTMENT'
+  )
+    THEN t."sourceId"
+
+  ELSE NULL
+END AS "relatedInstallmentId",
+
+  m.id AS "mappingId",
+  m.classification AS "mappedClassification",
+  m."companyId" AS "mappedCompanyId",
+  m."bankAccountId" AS "mappedBankAccountId",
+  m.remarks AS "mappingRemarks",
+  m."mappedByName",
+  m."mappedAt",
+
+  c."companyName" AS "mappedCompanyName",
+
+  b."displayName" AS "bankAccountName",
+  b."bankName" AS "mappedBankName",
+  b."isActive" AS "bankAccountActive",
+
+  CASE
+    WHEN b.id IS NOT NULL
+    THEN CONCAT(
+      'XXXX',
+      RIGHT(b."accountNumber", 4)
+    )
+    ELSE NULL
+  END AS "maskedAccountNumber",
+
+  e."paidFrom" AS "originalPaidFrom",
+  e."paidTo" AS "originalPaidTo",
+
+  e."expenseType" AS "expenseType",
+e."expenseHead" AS "expenseHead",
+e."expenseStatus" AS "expenseStatus",
+e."branchName" AS "branchName",
+
+CASE
+  WHEN t."sourceType" IN (
+  'ACCOUNT_EXPENSE',
+  'CONTRACTOR_OUTSTANDING_EXPENSE'
+)
+    THEN e."approvalStatus"::text
+
+  WHEN t."sourceType" = 'DEALER_PAYMENT'
+    THEN dp.status::text
+
+  WHEN t."sourceType" = 'PROJECT_RECEIPT'
+    THEN pr."approvalStatus"::text
+
+  WHEN t."sourceType" IN (
+    'PROJECT_INSTALLMENT',
+    'PROJECT_INSTALLMENT_ADJUSTMENT'
+  )
+    THEN pi."approvalStatus"::text
+
+  ELSE NULL
+END AS "originalApprovalStatus",
+
+CASE
+  WHEN t."sourceType" IN (
+  'ACCOUNT_EXPENSE',
+  'CONTRACTOR_OUTSTANDING_EXPENSE'
+)
+    THEN e."approvalStatus"::text
+
+  WHEN t."sourceType" = 'DEALER_PAYMENT'
+    THEN dp.status::text
+
+  WHEN t."sourceType" = 'PROJECT_RECEIPT'
+    THEN CASE
+      WHEN pr."approvalStatus" = 'APPROVED'
+        THEN 'APPROVED'
+
+      WHEN pr."approvalStatus" = 'PENDING'
+        AND pri."approvalStatus" = 'APPROVED'
+        THEN 'APPROVED'
+
+      ELSE 'PENDING'
+    END
+
+  WHEN t."sourceType" IN (
+    'PROJECT_INSTALLMENT',
+    'PROJECT_INSTALLMENT_ADJUSTMENT'
+  )
+    THEN pi."approvalStatus"::text
+
+  ELSE 'APPROVED'
+END AS "effectiveApprovalStatus",
+
+CASE
+  WHEN t."sourceType" IN (
+  'ACCOUNT_EXPENSE',
+  'CONTRACTOR_OUTSTANDING_EXPENSE'
+)
+    THEN e."expenseStatus"::text
+
+  WHEN t."sourceType" IN (
+    'PROJECT_INSTALLMENT',
+    'PROJECT_INSTALLMENT_ADJUSTMENT'
+  )
+    THEN pi.status::text
+
+  WHEN t."sourceType" = 'PROJECT_RECEIPT'
+    THEN 'RECEIVED'
+
+  WHEN t."sourceType" = 'DEALER_PAYMENT'
+    THEN 'RECORDED'
+
+  WHEN t."sourceType" IN (
+    'CONTRACTOR_SETTLEMENT',
+    'VENDOR_PAYMENT'
+  )
+    THEN 'PAID'
+
+   WHEN t."sourceType" IN (
+    'REWORK_PAYMENT',
+    'SOLAR_STORE_PAYMENT',
+    'CUSTOMER_AFTER_SALES_PAYMENT',
+    'CUSTOMER_CLEANING_PAYMENT',
+    'CUSTOMER_INSURANCE_PAYMENT',
+    'DEALER_INSURANCE_PAYMENT'
+  )
+    THEN 'RECEIVED'
+
+  ELSE NULL
+END AS "paymentStatus",
+
+  v."companyId" AS "originalCompanyId",
+  v."companyName" AS "originalCompanyName",
+  v."bankName" AS "originalBankName"
+
+FROM payment_transactions t
+
+LEFT JOIN financial_transaction_mapping m
+  ON m."sourceType" = t."sourceType"
+  AND m."sourceId" = t."sourceId"
+
+LEFT JOIN project_vendor_company c
+  ON c.id = m."companyId"
+
+LEFT JOIN financial_bank_account b
+  ON b.id = m."bankAccountId"
+  AND b."companyId" = m."companyId"
+
+LEFT JOIN project_account_expense e
+  ON t."sourceType" IN (
+    'ACCOUNT_EXPENSE',
+    'CONTRACTOR_OUTSTANDING_EXPENSE'
+  )
+  AND e.id = t."sourceId"
+
+LEFT JOIN project_vendor_payment v
+  ON t."sourceType" = 'VENDOR_PAYMENT'
+  AND v.id = t."sourceId"
+
+  LEFT JOIN project_dealer_payment dp
+  ON t."sourceType" = 'DEALER_PAYMENT'
+  AND dp.id = t."sourceId"
+
+LEFT JOIN project_payment_receipts pr
+  ON t."sourceType" = 'PROJECT_RECEIPT'
+  AND pr.id = t."sourceId"
+
+  LEFT JOIN project_payment_installments pri
+  ON pri.id = pr."installmentId"
+
+  LEFT JOIN receipt_totals prt
+  ON prt."installmentId" = pri.id
+
+LEFT JOIN project_payment_installments pi
+  ON t."sourceType" IN (
+    'PROJECT_INSTALLMENT',
+    'PROJECT_INSTALLMENT_ADJUSTMENT'
+  )
+  AND pi.id = t."sourceId"
+
+${sourceFilter}
+
+ORDER BY
+  t."transactionDate" DESC NULLS LAST,
+  t."sourceType",
+  t."sourceId" DESC
+  `;
+
+  if (manager) {
+    return manager.query(
+      query,
+      parameters,
+    );
+  }
+
+  return this.projectPaymentReceiptRepository.query(
+    query,
+    parameters,
+  );
+}
+
+async getCashManagementTransactions() {
+
+  const financialCompanies =
+  await this.projectPaymentReceiptRepository.query(`
+    SELECT
+      id,
+      "companyName",
+      "legalName",
+      "isActive",
+      "isHidden"
+
+    FROM project_vendor_company
+
+    WHERE "isFinancialEntity" = true
+
+    ORDER BY "companyName", id
+  `);
+
+const financialBankAccounts =
+  await this.projectPaymentReceiptRepository.query(`
+    SELECT
+      a.id,
+      a."companyId",
+      a."displayName",
+      a."bankName",
+      a."isActive",
+
+      c."companyName",
+
+      CONCAT(
+        'XXXX',
+        RIGHT(a."accountNumber", 4)
+      ) AS "maskedAccountNumber"
+
+    FROM financial_bank_account a
+
+    INNER JOIN project_vendor_company c
+      ON c.id = a."companyId"
+
+    ORDER BY
+      c."companyName",
+      a."displayName",
+      a.id
+  `);
+
+  const transactions =
+  await this.queryCashManagementTransactions();
+
+  let totalCashReceived = 0;
+  let totalCashSpent = 0;
+
+  let totalCompanyAccountReceived = 0;
+  let totalCompanyAccountSpent = 0;
+
+  let totalCashTransactions = 0;
+  let totalCompanyAccountTransactions = 0;
+  let totalUnclassifiedTransactions = 0;
+
+  let totalUnclassifiedReceived = 0;
+let totalUnclassifiedSpent = 0;
+
+let totalApprovedIncoming = 0;
+let totalApprovedOutgoing = 0;
+
+let totalPendingIncoming = 0;
+let totalPendingOutgoing = 0;
+
+let totalApprovedTransactions = 0;
+let totalPendingTransactions = 0;
+
+let totalApprovedUnpaidExpenses = 0;
+let totalPendingUnpaidExpenses = 0;
+
+let totalApprovedUnpaidExpenseCount = 0;
+let totalPendingUnpaidExpenseCount = 0;
+
+let totalApprovedUnknownPaymentStatusExpenses = 0;
+let totalPendingUnknownPaymentStatusExpenses = 0;
+
+let totalOutstandingContractorExpenses = 0;
+
+const createBalanceSummary = () => ({
+  approvedIncoming: 0,
+  approvedOutgoing: 0,
+
+  pendingIncoming: 0,
+  pendingOutgoing: 0,
+
+  approvedTransactionCount: 0,
+  pendingTransactionCount: 0,
+
+  totalTransactions: 0,
+});
+
+const companyBalances = new Map<number, any>();
+
+const bankAccountBalances = new Map<number, any>();
+
+const categoryBalances = new Map<string, any>();
+
+for (const company of financialCompanies) {
+  companyBalances.set(Number(company.id), {
+    ...company,
+
+    ...createBalanceSummary(),
+
+    cashIncoming: 0,
+    cashOutgoing: 0,
+
+    companyAccountIncoming: 0,
+    companyAccountOutgoing: 0,
+
+    unclassifiedIncoming: 0,
+    unclassifiedOutgoing: 0,
+  });
+}
+
+for (const account of financialBankAccounts) {
+  bankAccountBalances.set(Number(account.id), {
+    ...account,
+    ...createBalanceSummary(),
+  });
+}
+
+for (const category of [
+  'CASH',
+  'COMPANY_ACCOUNT',
+  'UNCLASSIFIED',
+]) {
+  categoryBalances.set(category, {
+    category,
+    ...createBalanceSummary(),
+  });
+}
+
+const addToBalance = (
+  balance: any,
+  amount: number,
+  direction: string,
+  approvalStatus: string,
+) => {
+  if (!balance) return;
+
+  balance.totalTransactions++;
+
+  if (approvalStatus === 'APPROVED') {
+    balance.approvedTransactionCount++;
+
+    if (direction === 'INCOMING') {
+      balance.approvedIncoming += amount;
+    } else if (direction === 'OUTGOING') {
+      balance.approvedOutgoing += amount;
+    }
+  }
+
+  if (approvalStatus === 'PENDING') {
+    balance.pendingTransactionCount++;
+
+    if (direction === 'INCOMING') {
+      balance.pendingIncoming += amount;
+    } else if (direction === 'OUTGOING') {
+      balance.pendingOutgoing += amount;
+    }
+  }
+};
+
+  const rows = transactions.map((transaction: any) => {
+    const amount = Number(transaction.amount || 0);
+
+    const isIncludedInApprovedBalance =
+  transaction.effectiveApprovalStatus === 'APPROVED';
+
+  const isIncoming =
+  transaction.direction === 'INCOMING';
+
+const isOutgoing =
+  transaction.direction === 'OUTGOING';
+
+const isPendingApproval =
+  transaction.effectiveApprovalStatus === 'PENDING';
+
+const isExpense =
+  transaction.sourceType === 'ACCOUNT_EXPENSE' ||
+  transaction.sourceType ===
+    'CONTRACTOR_OUTSTANDING_EXPENSE';
+
+const normalizedExpenseStatus = String(
+  transaction.expenseStatus || '',
+).trim().toUpperCase();
+
+if (isIncludedInApprovedBalance) {
+  totalApprovedTransactions++;
+
+  if (isIncoming) {
+    totalApprovedIncoming += amount;
+  }
+
+  if (isOutgoing) {
+    totalApprovedOutgoing += amount;
+  }
+
+  if (isExpense && normalizedExpenseStatus === 'UNPAID') {
+    totalApprovedUnpaidExpenses += amount;
+    totalApprovedUnpaidExpenseCount++;
+  }
+
+  if (isExpense && !normalizedExpenseStatus) {
+    totalApprovedUnknownPaymentStatusExpenses += amount;
+  }
+
+  if (
+    transaction.sourceType ===
+    'CONTRACTOR_OUTSTANDING_EXPENSE'
+  ) {
+    totalOutstandingContractorExpenses += amount;
+  }
+}
+
+if (isPendingApproval) {
+  totalPendingTransactions++;
+
+  if (isIncoming) {
+    totalPendingIncoming += amount;
+  }
+
+  if (isOutgoing) {
+    totalPendingOutgoing += amount;
+  }
+
+  if (isExpense && normalizedExpenseStatus === 'UNPAID') {
+    totalPendingUnpaidExpenses += amount;
+    totalPendingUnpaidExpenseCount++;
+  }
+
+  if (isExpense && !normalizedExpenseStatus) {
+    totalPendingUnknownPaymentStatusExpenses += amount;
+  }
+}
+
+    const normalizedMode = String(
+  transaction.paymentMode || '',
+).trim().toUpperCase();
+
+const originalPaidFrom = String(
+  transaction.originalPaidFrom || '',
+).trim().toUpperCase();
+
+const originalBankName = String(
+  transaction.originalBankName || '',
+).trim().toUpperCase();
+
+const mappedClassification = String(
+  transaction.mappedClassification || '',
+).trim().toUpperCase();
+
+const cashCompatibleValues = new Set([
+  '',
+  'CASH',
+  'NOT_RECORDED',
+  'NA',
+  'N/A',
+  '-',
+]);
+
+let paymentCategory = 'UNCLASSIFIED';
+
+let classificationSource = 'UNMAPPED';
+
+let classificationReason =
+  'Receiving or paying account not confirmed';
+
+if (transaction.mappingId != null) {
+  if (mappedClassification === 'CASH') {
+    paymentCategory = 'CASH';
+
+    classificationSource = 'MANUAL_MAPPING';
+
+    classificationReason =
+      'Classified as cash or non-company funds';
+  } else if (
+    mappedClassification === 'COMPANY_ACCOUNT' &&
+    transaction.mappedCompanyId != null &&
+    transaction.mappedBankAccountId != null &&
+    transaction.bankAccountName
+  ) {
+    paymentCategory = 'COMPANY_ACCOUNT';
+
+    classificationSource = 'MANUAL_MAPPING';
+
+    classificationReason =
+      'Mapped to an official company bank account';
+  } else if (
+    mappedClassification === 'UNCLASSIFIED'
+  ) {
+    paymentCategory = 'UNCLASSIFIED';
+
+    classificationSource = 'MANUAL_MAPPING';
+
+    classificationReason =
+      'Explicitly marked as unclassified';
+  } else {
+    classificationReason =
+      'Financial account mapping requires review';
+  }
+} else if (normalizedMode === 'CASH') {
+  const hasConflictingAccountInformation =
+    !cashCompatibleValues.has(originalPaidFrom) ||
+    !cashCompatibleValues.has(originalBankName);
+
+  if (hasConflictingAccountInformation) {
+    paymentCategory = 'UNCLASSIFIED';
+
+    classificationReason =
+      'Cash payment mode conflicts with recorded account information';
+  } else {
+    paymentCategory = 'CASH';
+
+    classificationSource = 'AUTOMATIC';
+
+    classificationReason =
+      'Recorded cash payment without conflicting account information';
+  }
+}
+
+    if (paymentCategory === 'CASH') {
+  totalCashTransactions++;
+
+  if (isIncludedInApprovedBalance) {
+    if (transaction.direction === 'INCOMING') {
+      totalCashReceived += amount;
+    } else if (transaction.direction === 'OUTGOING') {
+      totalCashSpent += amount;
+    }
+  }
+}
+
+   if (paymentCategory === 'COMPANY_ACCOUNT') {
+  totalCompanyAccountTransactions++;
+
+  if (isIncludedInApprovedBalance) {
+    if (transaction.direction === 'INCOMING') {
+      totalCompanyAccountReceived += amount;
+    } else if (transaction.direction === 'OUTGOING') {
+      totalCompanyAccountSpent += amount;
+    }
+  }
+}
+
+   if (paymentCategory === 'UNCLASSIFIED') {
+  totalUnclassifiedTransactions++;
+
+  if (isIncludedInApprovedBalance) {
+    if (isIncoming) {
+      totalUnclassifiedReceived += amount;
+    }
+
+    if (isOutgoing) {
+      totalUnclassifiedSpent += amount;
+    }
+  }
+}
+
+addToBalance(
+  categoryBalances.get(paymentCategory),
+  amount,
+  transaction.direction,
+  transaction.effectiveApprovalStatus,
+);
+
+if (transaction.mappedCompanyId != null) {
+  const companyBalance = companyBalances.get(
+    Number(transaction.mappedCompanyId),
+  );
+
+  if (companyBalance) {
+    addToBalance(
+      companyBalance,
+      amount,
+      transaction.direction,
+      transaction.effectiveApprovalStatus,
+    );
+
+    if (isIncludedInApprovedBalance) {
+      if (paymentCategory === 'CASH') {
+        if (isIncoming) {
+          companyBalance.cashIncoming += amount;
+        } else if (isOutgoing) {
+          companyBalance.cashOutgoing += amount;
+        }
+      }
+
+      if (paymentCategory === 'COMPANY_ACCOUNT') {
+        if (isIncoming) {
+          companyBalance.companyAccountIncoming += amount;
+        } else if (isOutgoing) {
+          companyBalance.companyAccountOutgoing += amount;
+        }
+      }
+
+      if (paymentCategory === 'UNCLASSIFIED') {
+        if (isIncoming) {
+          companyBalance.unclassifiedIncoming += amount;
+        } else if (isOutgoing) {
+          companyBalance.unclassifiedOutgoing += amount;
+        }
+      }
+    }
+  }
+}
+
+if (
+  paymentCategory === 'COMPANY_ACCOUNT' &&
+  transaction.mappedBankAccountId != null
+) {
+  addToBalance(
+    bankAccountBalances.get(
+      Number(transaction.mappedBankAccountId),
+    ),
+    amount,
+    transaction.direction,
+    transaction.effectiveApprovalStatus,
+  );
+}
+
+    return {
+  ...transaction,
+  amount,
+  paymentCategory,
+  isIncludedInApprovedBalance,
+
+  isOutstandingContractorExpense:
+  transaction.sourceType ===
+  'CONTRACTOR_OUTSTANDING_EXPENSE',
+
+  classificationSource,
+  classificationReason,
+
+  companyId:
+    transaction.mappedCompanyId ?? null,
+
+  companyName:
+    transaction.mappedCompanyName ?? null,
+
+  bankAccountId:
+    transaction.mappedBankAccountId ?? null,
+
+  isManuallyMapped:
+    transaction.mappingId != null,
+};
+  });
+
+  const roundAmount = (value: number) =>
+  Number(value.toFixed(2));
+
+const finalizeBalance = (balance: any) => ({
+  ...balance,
+
+  approvedIncoming:
+    roundAmount(balance.approvedIncoming),
+
+  approvedOutgoing:
+    roundAmount(balance.approvedOutgoing),
+
+  pendingIncoming:
+    roundAmount(balance.pendingIncoming),
+
+  pendingOutgoing:
+    roundAmount(balance.pendingOutgoing),
+
+  netApprovedBalance: roundAmount(
+    balance.approvedIncoming -
+    balance.approvedOutgoing,
+  ),
+
+  netPendingBalance: roundAmount(
+    balance.pendingIncoming -
+    balance.pendingOutgoing,
+  ),
+});
+
+const companyBalanceRows = Array.from(
+  companyBalances.values(),
+).map((company) => ({
+  ...finalizeBalance(company),
+
+  cashIncoming:
+    roundAmount(company.cashIncoming),
+
+  cashOutgoing:
+    roundAmount(company.cashOutgoing),
+
+  netCashBalance: roundAmount(
+    company.cashIncoming -
+    company.cashOutgoing,
+  ),
+
+  companyAccountIncoming:
+    roundAmount(company.companyAccountIncoming),
+
+  companyAccountOutgoing:
+    roundAmount(company.companyAccountOutgoing),
+
+  netCompanyAccountBalance: roundAmount(
+    company.companyAccountIncoming -
+    company.companyAccountOutgoing,
+  ),
+
+  unclassifiedIncoming:
+    roundAmount(company.unclassifiedIncoming),
+
+  unclassifiedOutgoing:
+    roundAmount(company.unclassifiedOutgoing),
+
+  netUnclassifiedBalance: roundAmount(
+    company.unclassifiedIncoming -
+    company.unclassifiedOutgoing,
+  ),
+}));
+
+const bankAccountBalanceRows = Array.from(
+  bankAccountBalances.values(),
+).map(finalizeBalance);
+
+const categoryBalanceRows = Array.from(
+  categoryBalances.values(),
+).map(finalizeBalance);
+
+  return {
+    summary: {
+      totalCashReceived:
+        Number(totalCashReceived.toFixed(2)),
+
+      totalCashSpent:
+        Number(totalCashSpent.toFixed(2)),
+
+      netCashMovement:
+        Number(
+          (totalCashReceived - totalCashSpent).toFixed(2),
+        ),
+
+      totalCompanyAccountReceived:
+        Number(totalCompanyAccountReceived.toFixed(2)),
+
+      totalCompanyAccountSpent:
+        Number(totalCompanyAccountSpent.toFixed(2)),
+
+      netCompanyAccountMovement:
+        Number(
+          (
+            totalCompanyAccountReceived -
+            totalCompanyAccountSpent
+          ).toFixed(2),
+        ),
+
+      totalCashTransactions,
+      totalCompanyAccountTransactions,
+      totalUnclassifiedTransactions,
+
+      totalTransactions: rows.length,
+
+      totalApprovedTransactions,
+totalPendingTransactions,
+
+totalApprovedIncoming:
+  Number(totalApprovedIncoming.toFixed(2)),
+
+totalApprovedOutgoing:
+  Number(totalApprovedOutgoing.toFixed(2)),
+
+netApprovedMovement:
+  Number(
+    (
+      totalApprovedIncoming -
+      totalApprovedOutgoing
+    ).toFixed(2),
+  ),
+
+totalPendingIncoming:
+  Number(totalPendingIncoming.toFixed(2)),
+
+totalPendingOutgoing:
+  Number(totalPendingOutgoing.toFixed(2)),
+
+netPendingMovement:
+  Number(
+    (
+      totalPendingIncoming -
+      totalPendingOutgoing
+    ).toFixed(2),
+  ),
+
+totalUnclassifiedReceived:
+  Number(totalUnclassifiedReceived.toFixed(2)),
+
+totalUnclassifiedSpent:
+  Number(totalUnclassifiedSpent.toFixed(2)),
+
+netUnclassifiedMovement:
+  Number(
+    (
+      totalUnclassifiedReceived -
+      totalUnclassifiedSpent
+    ).toFixed(2),
+  ),
+
+totalApprovedUnpaidExpenses:
+  Number(totalApprovedUnpaidExpenses.toFixed(2)),
+
+totalPendingUnpaidExpenses:
+  Number(totalPendingUnpaidExpenses.toFixed(2)),
+
+totalApprovedUnpaidExpenseCount,
+totalPendingUnpaidExpenseCount,
+
+totalApprovedUnknownPaymentStatusExpenses:
+  Number(
+    totalApprovedUnknownPaymentStatusExpenses.toFixed(2),
+  ),
+
+totalPendingUnknownPaymentStatusExpenses:
+  Number(
+    totalPendingUnknownPaymentStatusExpenses.toFixed(2),
+  ),
+
+totalOutstandingContractorExpenses:
+  Number(totalOutstandingContractorExpenses.toFixed(2)),
+
+    },
+
+    companies: companyBalanceRows,
+
+bankAccounts: bankAccountBalanceRows,
+
+categoryBalances: categoryBalanceRows,
+
+transactions: rows,
+  };
+}
+
+
 
 async getAccountExpenseSummary() {
   const expenses =

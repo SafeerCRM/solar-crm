@@ -60,6 +60,15 @@ export class ProjectVendorCompany {
   isBillingEntity: boolean;
 
   /*
+ * Identifies company entities whose official bank accounts
+ * are managed through Cash & Account Management.
+ *
+ * Independent of invoice and billing eligibility.
+ */
+@Column({ type: 'boolean', default: false })
+isFinancialEntity: boolean;
+
+  /*
    * Stable internal identifier for billing logic.
    *
    * Recommended:

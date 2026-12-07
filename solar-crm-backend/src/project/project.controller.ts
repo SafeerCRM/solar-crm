@@ -1697,6 +1697,78 @@ getAccountExpenseSummary() {
   return this.projectService.getAccountExpenseSummary();
 }
 
+@Roles('OWNER', 'ACCOUNT_MANAGER', 'PAYMENT_MANAGER')
+@Get('cash-management/transactions')
+getCashManagementTransactions() {
+  return this.projectService.getCashManagementTransactions();
+}
+
+@Roles(
+  'OWNER',
+  'ACCOUNT_MANAGER',
+  'PAYMENT_MANAGER',
+)
+@Get('cash-management/companies')
+getCashManagementCompanies() {
+  return this.projectService.getCashManagementCompanies();
+}
+
+@Roles(
+  'OWNER',
+  'ACCOUNT_MANAGER',
+  'PAYMENT_MANAGER',
+)
+@Get('cash-management/bank-accounts')
+getCashManagementBankAccounts() {
+  return this.projectService.getCashManagementBankAccounts();
+}
+
+@Roles(
+  'OWNER',
+  'ACCOUNT_MANAGER',
+)
+@Post('cash-management/map-transaction')
+mapCashManagementTransaction(
+  @Body() body: any,
+  @CurrentUser() user: any,
+) {
+  return this.projectService.mapCashManagementTransaction(
+    body,
+    user,
+  );
+}
+
+@Roles(
+  'OWNER',
+  'ACCOUNT_MANAGER',
+)
+@Post('cash-management/bulk-map-transactions')
+bulkMapCashManagementTransactions(
+  @Body() body: any,
+  @CurrentUser() user: any,
+) {
+  return this.projectService.bulkMapCashManagementTransactions(
+    body,
+    user,
+  );
+}
+
+@Roles(
+  'OWNER',
+  'ACCOUNT_MANAGER',
+  'PAYMENT_MANAGER',
+)
+@Get('cash-management/mapping-history')
+getCashManagementMappingHistory(
+  @Query('sourceType') sourceType: string,
+  @Query('sourceId', ParseIntPipe) sourceId: number,
+) {
+  return this.projectService.getCashManagementMappingHistory(
+    sourceType,
+    sourceId,
+  );
+}
+
 @Roles(
   'OWNER',
   'PAYMENT_MANAGER',

@@ -149,6 +149,9 @@ import { ProjectContractorPenaltyAllocation } from './project-contractor-penalty
 import { ProjectCustomerConfirmation } from './project-customer-confirmation.entity';
 import { ProjectCustomerConfirmationHistory } from './project-customer-confirmation-history.entity';
 import { SolarMitraNetworkModule } from '../solar-mitra/solar-mitra-network.module';
+import { FinancialBankAccount } from './financial-bank-account.entity';
+import { FinancialTransactionMapping } from './financial-transaction-mapping.entity';
+import { FinancialTransactionMappingHistory } from './financial-transaction-mapping-history.entity';
 
 @Module({
     imports: [
@@ -200,6 +203,9 @@ ProjectDealerComment, ProjectDealerNotification,
 ProjectDealerMonthlyRequirement, ProjectTradingMeeting, FollowUp, ProjectFranchisePayoutRequest, Dealer, ProjectPaymentReceipt, Lead, SolarMitraReferral, SolarMitraPayout,
 Meeting,
 SolarStore,
+FinancialBankAccount,
+FinancialTransactionMapping,
+FinancialTransactionMappingHistory,
 CallLog,
 TelecallingContact,
 ProjectTimelineRule,
