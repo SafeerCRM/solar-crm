@@ -4965,6 +4965,156 @@ async previewProjectSettlement(
   );
 }
 
+private async sendSolarMitraPayoutPaidWhatsapp(
+  payout: SolarMitraPayout,
+): Promise<void> {
+  try {
+    const automationKey =
+      'SOLAR_MITRA_PAYOUT_PAID';
+
+    const enabled =
+      await this.whatsappService.isAutomationEnabled(
+        automationKey,
+      );
+
+    if (!enabled) {
+      return;
+    }
+
+    if (
+      payout.status !== SolarMitraPayoutStatus.PAID ||
+      !payout.paidAt
+    ) {
+      return;
+    }
+
+    const mitra =
+      await this.solarMitraRepository.findOne({
+        where: {
+          id: payout.solarMitraId,
+        },
+      });
+
+    if (!mitra) {
+      return;
+    }
+
+    const phone = this.normalizePhone(
+      mitra.primaryPhone,
+    );
+
+    const name = String(
+      mitra.name || '',
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const customerName = String(
+      payout.customerName || '',
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const amount = Number(
+      payout.netPaidAmount ??
+        payout.payoutAmount,
+    );
+
+    const paidAt = new Date(
+      payout.paidAt,
+    );
+
+    if (
+      !/^[6-9]\d{9}$/.test(phone) ||
+      !name ||
+      !customerName ||
+      !payout.projectId ||
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      Number.isNaN(paidAt.getTime())
+    ) {
+      console.warn(
+        `[SOLAR_MITRA_PAYOUT_PAID] Invalid details or no payable amount for payout ${payout.id}`,
+      );
+
+      return;
+    }
+
+    const formattedAmount =
+      amount.toLocaleString('en-IN', {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2,
+      });
+
+    const formattedDate =
+      new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      })
+        .format(paidAt)
+        .replace(/\//g, '-');
+
+    const result =
+      await this.whatsappService.executeAutomation({
+        automationKey,
+
+        recipientPhone: phone,
+
+        recipientName: name,
+
+        referenceType: 'SOLAR_MITRA_PAYOUT',
+
+        referenceId: payout.id,
+
+        occurrenceKey: 'paid',
+
+        components: [
+          {
+            type: 'body',
+            parameters: [
+              {
+                type: 'text',
+                text: name,
+              },
+              {
+                type: 'text',
+                text: String(payout.projectId),
+              },
+              {
+                type: 'text',
+                text: customerName,
+              },
+              {
+                type: 'text',
+                text: formattedAmount,
+              },
+              {
+                type: 'text',
+                text: formattedDate,
+              },
+            ],
+          },
+        ],
+      });
+
+    if (result.sent) {
+      console.log(
+        `[SOLAR_MITRA_PAYOUT_PAID] Message submitted for payout ${payout.id}`,
+      );
+    } else {
+      console.log(
+        `[SOLAR_MITRA_PAYOUT_PAID] Payout ${payout.id}: ${result.reason}`,
+      );
+    }
+  } catch {
+    console.error(
+      `[SOLAR_MITRA_PAYOUT_PAID] Failed for payout ${payout.id}`,
+    );
+  }
+}
+
 async markPayoutPaid(
   id: number,
   body: any,
@@ -5033,7 +5183,7 @@ async markPayoutPaid(
     body?.paymentRemarks || '',
   ).trim();
 
-  return this.dataSource.transaction(
+    const paidPayout = await this.dataSource.transaction(
     async (manager) => {
       await this.solarMitraNetworkService
         .lockNetworkFinancialOperations(manager);
@@ -5260,9 +5410,15 @@ async markPayoutPaid(
         },
       );
 
-      return savedPayout;
+        return savedPayout;
     },
   );
+
+  await this.sendSolarMitraPayoutPaidWhatsapp(
+    paidPayout,
+  );
+
+  return paidPayout;
 }
 
 

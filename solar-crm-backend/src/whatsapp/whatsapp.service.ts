@@ -193,6 +193,32 @@ export class WhatsappService
   description:
     'Welcome newly registered Solar Mitras with CRM login information, current referral reward, network incentive pool amount and the Solar CRM Play Store link.',
 },
+{
+  automationKey: 'SOLAR_MITRA_PAYOUT_ELIGIBLE',
+  name: 'Solar Mitra Direct Reward Eligible',
+  triggerType: WhatsappAutomationTriggerType.EVENT,
+  recipientType: WhatsappRecipientType.STAFF,
+  templateName: 'solar_mitra_payout_eligible_hi',
+  templateLanguage: 'hi',
+  triggerOffsetMinutes: null,
+  repeatAfterMinutes: null,
+  maxRepeatCount: null,
+  description:
+    'Notify Solar Mitra when a direct project referral reward becomes eligible for payment.',
+},
+{
+  automationKey: 'SOLAR_MITRA_PAYOUT_PAID',
+  name: 'Solar Mitra Direct Reward Paid',
+  triggerType: WhatsappAutomationTriggerType.EVENT,
+  recipientType: WhatsappRecipientType.STAFF,
+  templateName: 'solar_mitra_payout_paid_hi',
+  templateLanguage: 'hi',
+  triggerOffsetMinutes: null,
+  repeatAfterMinutes: null,
+  maxRepeatCount: null,
+  description:
+    'Notify Solar Mitra when a direct project referral reward is successfully marked as paid.',
+},
   {
   automationKey: 'CUSTOMER_PAYMENT_RECEIVED',
   name: 'Customer Payment Received',
