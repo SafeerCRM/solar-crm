@@ -79,6 +79,11 @@ export interface WhatsappAutomationExecution {
   flowToken?: string;
 
   components?: Record<string, unknown>[];
+
+  document?: {
+    filename: string;
+    generateBuffer: () => Promise<Buffer>;
+  };
 }
 
 @Injectable()
@@ -218,6 +223,32 @@ export class WhatsappService
   maxRepeatCount: null,
   description:
     'Notify Solar Mitra when a direct project referral reward is successfully marked as paid.',
+},
+{
+  automationKey: 'DEALER_ORDER_PI',
+  name: 'Dealer Order - Proforma Invoice',
+  triggerType: WhatsappAutomationTriggerType.EVENT,
+  recipientType: WhatsappRecipientType.DEALER,
+  templateName: 'dealer_order_pi_hi',
+  templateLanguage: 'hi',
+  triggerOffsetMinutes: null,
+  repeatAfterMinutes: null,
+  maxRepeatCount: null,
+  description:
+    'Automatically send the generated Proforma Invoice PDF to the dealer on WhatsApp when a dealer order PI is successfully generated.',
+},
+{
+  automationKey: 'DEALER_FINAL_INVOICE',
+  name: 'Dealer - Final Invoice',
+  triggerType: WhatsappAutomationTriggerType.EVENT,
+  recipientType: WhatsappRecipientType.DEALER,
+  templateName: 'dealer_final_invoice_hi',
+  templateLanguage: 'hi',
+  triggerOffsetMinutes: null,
+  repeatAfterMinutes: null,
+  maxRepeatCount: null,
+  description:
+    'Automatically send the generated Final Invoice PDF to the dealer on WhatsApp after final invoice generation is successfully completed.',
 },
   {
   automationKey: 'CUSTOMER_PAYMENT_RECEIVED',
@@ -1375,6 +1406,16 @@ if (
     };
   }
 
+  if (
+  input.document &&
+  this.sendMode !== 'PRODUCTION'
+) {
+  return {
+    sent: false,
+    reason:
+      'DOCUMENT_TEMPLATE_UNAVAILABLE_OUTSIDE_PRODUCTION_MODE',
+  };
+}
 
   if (this.sendMode === 'TEST') {
     templateName =
@@ -1430,9 +1471,10 @@ if (
           input.referenceType,
         referenceId:
           input.referenceId,
-        deduplicationKey,
+          deduplicationKey,
         flowToken: input.flowToken,
       },
+      input.document,
     );
 
   return {
@@ -1580,6 +1622,115 @@ private async findExecutionRatingRequestByFlowToken(
         null,
     };
   }
+
+  private async uploadPdfMedia(
+  pdfBuffer: Buffer,
+  filename: string,
+): Promise<string> {
+  if (this.sendMode !== 'PRODUCTION') {
+    throw new Error(
+      'WhatsApp PDF upload requires PRODUCTION mode',
+    );
+  }
+
+  this.validateConfig();
+
+  if (
+    !Buffer.isBuffer(pdfBuffer) ||
+    pdfBuffer.length === 0
+  ) {
+    throw new Error(
+      'Valid PDF document buffer is required',
+    );
+  }
+
+  if (
+    pdfBuffer
+      .subarray(0, 5)
+      .toString('ascii') !== '%PDF-'
+  ) {
+    throw new Error(
+      'Invalid PDF document format',
+    );
+  }
+
+  if (
+    pdfBuffer.length >
+    100 * 1024 * 1024
+  ) {
+    throw new Error(
+      'PDF document exceeds WhatsApp media size limit',
+    );
+  }
+
+  const safeFilename =
+    String(filename || 'document.pdf')
+      .replace(/[^a-zA-Z0-9._-]/g, '_');
+
+  const finalFilename =
+    safeFilename.toLowerCase().endsWith('.pdf')
+      ? safeFilename
+      : `${safeFilename}.pdf`;
+
+  const formData = new FormData();
+
+  formData.append(
+    'messaging_product',
+    'whatsapp',
+  );
+
+  formData.append(
+    'type',
+    'application/pdf',
+  );
+
+  formData.append(
+    'file',
+    new Blob(
+      [new Uint8Array(pdfBuffer)],
+      {
+        type: 'application/pdf',
+      },
+    ),
+    finalFilename,
+  );
+
+  const response = await fetch(
+    `https://graph.facebook.com/${this.graphApiVersion}/${this.phoneNumberId}/media`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.accessToken}`,
+      },
+      body: formData,
+      signal: AbortSignal.timeout(60000),
+    },
+  );
+
+  const data: any =
+    await response.json();
+
+  if (!response.ok) {
+    const metaError =
+      this.getMetaError(data);
+
+    throw new Error(
+      metaError.errorMessage ||
+        `WhatsApp PDF upload failed with status ${response.status}`,
+    );
+  }
+
+  const mediaId =
+    String(data?.id || '').trim();
+
+  if (!mediaId) {
+    throw new Error(
+      'WhatsApp PDF upload did not return a media ID',
+    );
+  }
+
+  return mediaId;
+}
 
   private async callMessagesApi(
     payload: Record<string, unknown>,
@@ -1775,6 +1926,10 @@ private async callConfiguredMessagesApi(
     languageCode = 'en',
     components: Record<string, unknown>[] = [],
     context: WhatsappSendContext = {},
+    document?: {
+      filename: string;
+      generateBuffer: () => Promise<Buffer>;
+    },
   ) {
     const recipientPhone = this.normalizePhone(to);
 
@@ -1842,7 +1997,76 @@ templateParameters: {
   throw error;
 }
 
-    try {
+        try {
+      if (document) {
+        if (this.sendMode !== 'PRODUCTION') {
+          throw new Error(
+            'WhatsApp document templates require PRODUCTION mode',
+          );
+        }
+
+        if (
+          components.some(
+            (component) =>
+              component.type === 'header',
+          )
+        ) {
+          throw new Error(
+            'Document template already contains a header component',
+          );
+        }
+
+        const pdfBuffer =
+          await document.generateBuffer();
+
+        const safeFilename =
+          String(
+            document.filename ||
+              'document.pdf',
+          ).replace(
+            /[^a-zA-Z0-9._-]/g,
+            '_',
+          );
+
+        const finalFilename =
+          safeFilename
+            .toLowerCase()
+            .endsWith('.pdf')
+            ? safeFilename
+            : `${safeFilename}.pdf`;
+
+        const mediaId =
+          await this.uploadPdfMedia(
+            pdfBuffer,
+            finalFilename,
+          );
+
+        components = [
+          {
+            type: 'header',
+            parameters: [
+              {
+                type: 'document',
+                document: {
+                  id: mediaId,
+                  filename: finalFilename,
+                },
+              },
+            ],
+          },
+          ...components,
+        ];
+
+        log.templateParameters = {
+          ...log.templateParameters,
+          components,
+        };
+
+        await this.messageRepository.save(
+          log,
+        );
+      }
+
       const template: Record<string, unknown> = {
         name: templateName.trim(),
         language: {

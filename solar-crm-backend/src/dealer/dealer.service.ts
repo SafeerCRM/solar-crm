@@ -1891,6 +1891,12 @@ if (portalDealer) {
     );
 }
 
+        await this.projectService.sendDealerInvoiceWhatsapp(
+      Number(order.id),
+      Number(savedInvoice.id),
+      'PI',
+    );
+
     return {
       invoice: savedInvoice,
       message: 'Dealer Proforma Invoice generated successfully',
@@ -6241,6 +6247,12 @@ if (portalDealer) {
       notification,
     );
 }
+
+        await this.projectService.sendDealerInvoiceWhatsapp(
+      Number(order.id),
+      Number(savedInvoice.id),
+      'FINAL',
+    );
 
     return {
       invoice: savedInvoice,

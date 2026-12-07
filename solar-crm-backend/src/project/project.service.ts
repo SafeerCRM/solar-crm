@@ -16,6 +16,7 @@ import { In, IsNull, MoreThan, Repository, DataSource, Not, EntityManager, } fro
 
 import PDFDocument = require('pdfkit');
 import { Response } from 'express';
+import { buffer as consumeStreamBuffer } from 'node:stream/consumers';
 
 import * as path from 'path';
 
@@ -39183,7 +39184,16 @@ private numberToWordsIndian(amount: number) {
 async generateProformaInvoicePdf(
   id: number,
   res: Response,
-) {
+): Promise<void>;
+
+async generateProformaInvoicePdf(
+  id: number,
+): Promise<Buffer>;
+
+async generateProformaInvoicePdf(
+  id: number,
+  res?: Response,
+): Promise<void | Buffer> {
   const pi =
     await this.getProformaInvoiceById(
       id,
@@ -39493,19 +39503,19 @@ if (
       `PI-${pi.id}`
     }.pdf`;
 
-  res.setHeader(
-    'Content-Disposition',
-    `inline; filename="${fileName}"`,
-  );
+    if (res) {
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${fileName}"`,
+    );
 
-  res.setHeader(
-    'Content-Type',
-    'application/pdf',
-  );
+    res.setHeader(
+      'Content-Type',
+      'application/pdf',
+    );
 
-  doc.pipe(
-    res,
-  );
+    doc.pipe(res);
+  }
 
   const pageLeft =
     40;
@@ -40787,6 +40797,25 @@ if (
           width: 230,
         },
       );
+  }
+
+   if (!res) {
+    const pdfBufferPromise =
+      consumeStreamBuffer(doc);
+
+    try {
+      doc.end();
+
+      return await pdfBufferPromise;
+    } catch (error) {
+      doc.destroy();
+
+      await pdfBufferPromise.catch(
+        () => undefined,
+      );
+
+      throw error;
+    }
   }
 
   doc.end();
@@ -42749,7 +42778,16 @@ async hideFinalInvoice(
 async generateFinalInvoicePdf(
   id: number,
   res: Response,
-) {
+): Promise<void>;
+
+async generateFinalInvoicePdf(
+  id: number,
+): Promise<Buffer>;
+
+async generateFinalInvoicePdf(
+  id: number,
+  res?: Response,
+): Promise<void | Buffer> {
   const invoice =
     await this.getFinalInvoiceById(
       id,
@@ -43055,19 +43093,19 @@ if (
       `INV-${invoice.id}`
     }.pdf`;
 
-  res.setHeader(
-    'Content-Disposition',
-    `inline; filename="${fileName}"`,
-  );
+   if (res) {
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${fileName}"`,
+    );
 
-  res.setHeader(
-    'Content-Type',
-    'application/pdf',
-  );
+    res.setHeader(
+      'Content-Type',
+      'application/pdf',
+    );
 
-  doc.pipe(
-    res,
-  );
+    doc.pipe(res);
+  }
 
   const pageLeft =
     40;
@@ -44332,6 +44370,25 @@ if (doc.y + requiredFooterSpace > 760) {
           width: 230,
         },
       );
+  }
+
+   if (!res) {
+    const pdfBufferPromise =
+      consumeStreamBuffer(doc);
+
+    try {
+      doc.end();
+
+      return await pdfBufferPromise;
+    } catch (error) {
+      doc.destroy();
+
+      await pdfBufferPromise.catch(
+        () => undefined,
+      );
+
+      throw error;
+    }
   }
 
   doc.end();
@@ -46413,6 +46470,310 @@ private async getProjectPaymentThresholdReachedDate(
 
     cumulativeAmount,
   };
+}
+
+public async sendDealerInvoiceWhatsapp(
+  dealerOrderId: number,
+  invoiceId: number,
+  invoiceKind: 'PI' | 'FINAL',
+): Promise<void> {
+  const automationKey =
+    invoiceKind === 'PI'
+      ? 'DEALER_ORDER_PI'
+      : 'DEALER_FINAL_INVOICE';
+
+  try {
+    const enabled =
+      await this.whatsappService.isAutomationEnabled(
+        automationKey,
+      );
+
+    if (!enabled) {
+      return;
+    }
+
+    if (
+      !Number.isSafeInteger(dealerOrderId) ||
+      dealerOrderId <= 0 ||
+      !Number.isSafeInteger(invoiceId) ||
+      invoiceId <= 0
+    ) {
+      return;
+    }
+
+    const order =
+      await this.projectDealerOrderRepository.findOne({
+        where: {
+          id: dealerOrderId,
+          isHidden: false,
+        },
+      });
+
+    if (!order) {
+      return;
+    }
+
+    const invoice =
+      invoiceKind === 'PI'
+        ? await this.getProformaInvoiceById(
+            invoiceId,
+          )
+        : await this.getFinalInvoiceById(
+            invoiceId,
+          );
+
+    if (
+      !invoice ||
+      invoice.isHidden ||
+      String(invoice.invoiceType || '')
+        .trim()
+        .toUpperCase() !== 'DEALER'
+    ) {
+      return;
+    }
+
+        const expectedInvoiceNumber =
+      invoiceKind === 'PI'
+        ? `DPI-${order.id}`
+        : `DINV-${order.id}`;
+
+    const expectedOrderRemark =
+      `Generated from dealer order ${
+        order.orderNumber || order.id
+      }`;
+
+    const hasMatchingInvoiceNumber =
+      String(invoice.invoiceNumber || '')
+        .trim() === expectedInvoiceNumber;
+
+    const hasMatchingOrderRemark =
+      String(invoice.remarks || '')
+        .split(/\r?\n/)
+        .some(
+          (line) =>
+            line.trim() === expectedOrderRemark,
+        );
+
+    if (
+      !hasMatchingInvoiceNumber &&
+      !hasMatchingOrderRemark
+    ) {
+      console.warn(
+        `[${automationKey}] Invoice-to-order reference mismatch for order ${dealerOrderId}, invoice ${invoiceId}`,
+      );
+
+      return;
+    }
+
+    const normalizePhone = (
+      value: unknown,
+    ): string => {
+      const digits = String(value || '')
+        .replace(/\D/g, '')
+        .replace(/^0+/, '');
+
+      if (/^[6-9]\d{9}$/.test(digits)) {
+        return digits;
+      }
+
+      if (/^91[6-9]\d{9}$/.test(digits)) {
+        return digits.slice(2);
+      }
+
+      return '';
+    };
+
+    const normalizeGst = (
+      value: unknown,
+    ): string =>
+      String(value || '')
+        .trim()
+        .toUpperCase();
+
+    const orderPhone =
+      normalizePhone(order.dealerPhone);
+
+    const invoicePhone =
+      normalizePhone(invoice.dealerPhone);
+
+    const orderGst =
+      normalizeGst(order.dealerGstNumber);
+
+    const invoiceGst =
+      normalizeGst(invoice.dealerGstNumber);
+
+    if (
+      !orderPhone ||
+      !invoicePhone ||
+      orderPhone !== invoicePhone ||
+      orderGst !== invoiceGst
+    ) {
+      console.warn(
+        `[${automationKey}] Dealer identity mismatch for order ${dealerOrderId}, invoice ${invoiceId}`,
+      );
+
+      return;
+    }
+
+    const resolvedDealer =
+      await this.resolveProjectVendorDealerForInvoice({
+        dealerId: order.dealerId,
+        dealerPhone: order.dealerPhone,
+        dealerGstNumber: order.dealerGstNumber,
+      });
+
+    if (
+      !resolvedDealer ||
+      normalizePhone(resolvedDealer.phone) !==
+        orderPhone ||
+      normalizeGst(resolvedDealer.gstNumber) !==
+        orderGst ||
+      Number(resolvedDealer.id) !==
+        Number(invoice.dealerId)
+    ) {
+      console.warn(
+        `[${automationKey}] Dealer verification failed for order ${dealerOrderId}, invoice ${invoiceId}`,
+      );
+
+      return;
+    }
+
+    const name = String(
+      invoice.dealerName ||
+        order.dealerName ||
+        '',
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const orderNumber = String(
+      order.orderNumber || '',
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const invoiceNumber = String(
+      invoice.invoiceNumber || '',
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const amount =
+      Number(invoice.totalAmount);
+
+    const invoiceDate =
+      new Date(invoice.invoiceDate);
+
+    if (
+      !name ||
+      !orderNumber ||
+      !invoiceNumber ||
+      invoice.totalAmount == null ||
+      !Number.isFinite(amount) ||
+      amount < 0 ||
+      (
+        invoiceKind === 'FINAL' &&
+        (
+          !invoice.invoiceDate ||
+          Number.isNaN(invoiceDate.getTime())
+        )
+      )
+    ) {
+      console.warn(
+        `[${automationKey}] Invalid invoice details for order ${dealerOrderId}, invoice ${invoiceId}`,
+      );
+
+      return;
+    }
+
+    const formattedAmount =
+      amount.toLocaleString('en-IN', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+
+    const bodyValues = [
+      name,
+      orderNumber,
+      invoiceNumber,
+    ];
+
+    if (invoiceKind === 'FINAL') {
+      const formattedDate =
+        new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Asia/Kolkata',
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+        })
+          .format(invoiceDate)
+          .replace(/\//g, '-');
+
+      bodyValues.push(formattedDate);
+    }
+
+    bodyValues.push(formattedAmount);
+
+    const result =
+      await this.whatsappService.executeAutomation({
+        automationKey,
+
+        recipientPhone: orderPhone,
+
+        recipientName: name,
+
+        referenceType:
+          invoiceKind === 'PI'
+            ? 'DEALER_PROFORMA_INVOICE'
+            : 'DEALER_FINAL_INVOICE',
+
+        referenceId: dealerOrderId,
+
+        occurrenceKey: 'generated',
+
+        components: [
+          {
+            type: 'body',
+            parameters: bodyValues.map(
+              (value) => ({
+                type: 'text',
+                text: value,
+              }),
+            ),
+          },
+        ],
+
+        document: {
+          filename: `${invoiceNumber}.pdf`,
+
+          generateBuffer: () =>
+            invoiceKind === 'PI'
+              ? this.generateProformaInvoicePdf(
+                  invoiceId,
+                )
+              : this.generateFinalInvoicePdf(
+                  invoiceId,
+                ),
+        },
+      });
+
+    if (result.sent) {
+      console.log(
+        `[${automationKey}] Message submitted for order ${dealerOrderId}, invoice ${invoiceId}`,
+      );
+    } else {
+      console.log(
+        `[${automationKey}] Order ${dealerOrderId}, invoice ${invoiceId}: ${result.reason}`,
+      );
+    }
+  } catch (error) {
+    console.error(
+      `[${automationKey}] Failed for order ${dealerOrderId}, invoice ${invoiceId}`,
+      error instanceof Error
+        ? error.message
+        : 'Unknown error',
+    );
+  }
 }
 
 private async sendSolarMitraPayoutEligibleWhatsapp(
@@ -60578,6 +60939,7 @@ async createDealerOrderProformaInvoice(
   dealerOrderId: number,
   body: any,
   user: any,
+  sendWhatsapp: boolean = true,
 ) {
   const order =
     await this.projectDealerOrderRepository.findOne({
@@ -60905,7 +61267,15 @@ dealerAddress:
     order.adminRemarks || ''
   }\nPI generated: ${savedInvoice.invoiceNumber}`.trim();
 
-  await this.projectDealerOrderRepository.save(order);
+    await this.projectDealerOrderRepository.save(order);
+
+  if (sendWhatsapp) {
+    await this.sendDealerInvoiceWhatsapp(
+      Number(order.id),
+      Number(savedInvoice.id),
+      'PI',
+    );
+  }
 
   return {
     message: 'Dealer PI generated successfully',
@@ -60981,7 +61351,7 @@ async createDealerOrderFinalInvoice(
     )
     .getOne();
 
-  if (!pi) {
+    if (!pi) {
     const piResult =
       await this.createDealerOrderProformaInvoice(
         dealerOrderId,
@@ -60990,6 +61360,7 @@ async createDealerOrderFinalInvoice(
           remarks: searchText,
         },
         user,
+        false,
       );
 
     pi = (piResult as any)?.invoice;
@@ -61557,6 +61928,12 @@ if (portalDealer) {
     notification,
   );
 }
+
+    await this.sendDealerInvoiceWhatsapp(
+    Number(order.id),
+    Number(finalInvoice.id),
+    'FINAL',
+  );
 
   return {
     message:
