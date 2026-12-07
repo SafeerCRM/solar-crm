@@ -34,6 +34,7 @@ import {
 } from './solar-mitra-meeting-document.entity';
 
 import { SolarMitraNetworkModule } from './solar-mitra-network.module';
+import { WhatsappModule } from '../whatsapp/whatsapp.module';
 
 
 @Module({
@@ -50,6 +51,7 @@ SolarMitraMeetingDocument,
 ]),
     LeadsModule,
     SolarMitraNetworkModule,
+    WhatsappModule,
 
   ],
   controllers: [

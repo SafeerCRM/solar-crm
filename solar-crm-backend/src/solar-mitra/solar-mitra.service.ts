@@ -72,6 +72,7 @@ import {
 import { SolarMitraNetworkRate } from './solar-mitra-network-rate.entity';
 
 import { SolarMitraNetworkService } from './solar-mitra-network.service';
+import { WhatsappService } from '../whatsapp/whatsapp.service';
 
 
 @Injectable()
@@ -107,6 +108,8 @@ private readonly meetingDocumentRepository:
 private readonly leadsService: LeadsService,
 
 private readonly dataSource: DataSource,
+
+private readonly whatsappService: WhatsappService,
 ) {}
 
   private normalizePhone(value: any): string {
@@ -951,6 +954,148 @@ totalProjectPayouts:
   };
 }
 
+private async sendSolarMitraWelcomeWhatsapp(
+  mitra: SolarMitra,
+): Promise<void> {
+  try {
+    const automationKey = 'SOLAR_MITRA_WELCOME';
+
+    const enabled =
+      await this.whatsappService.isAutomationEnabled(
+        automationKey,
+      );
+
+    if (!enabled) {
+      return;
+    }
+
+    const mitraId = Number(mitra.id);
+
+    const phone = this.normalizePhone(
+      mitra.primaryPhone,
+    );
+
+    const name = String(mitra.name || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const email = String(mitra.email || '').trim();
+
+    if (
+      !Number.isInteger(mitraId) ||
+      mitraId <= 0 ||
+      !/^[6-9]\d{9}$/.test(phone) ||
+      !name ||
+      !email
+    ) {
+      console.warn(
+        `[SOLAR_MITRA_WELCOME] Skipped Solar Mitra ${mitraId}: invalid or missing recipient details`,
+      );
+
+      return;
+    }
+
+    const settings =
+      await this.settingRepository.findOne({
+        where: {
+          isActive: true,
+        },
+        order: {
+          id: 'DESC',
+        },
+      });
+
+    if (!settings) {
+      console.warn(
+        `[SOLAR_MITRA_WELCOME] Skipped Solar Mitra ${mitraId}: active settings not found`,
+      );
+
+      return;
+    }
+
+    const directReward = Number(
+      mitra.payoutAmountOverride ??
+        settings.defaultPayoutAmount,
+    );
+
+    const networkPoolAmount = Number(
+      settings.networkPoolAmount,
+    );
+
+    if (
+      !Number.isFinite(directReward) ||
+      directReward < 0 ||
+      !Number.isFinite(networkPoolAmount) ||
+      networkPoolAmount < 0
+    ) {
+      console.warn(
+        `[SOLAR_MITRA_WELCOME] Skipped Solar Mitra ${mitraId}: invalid reward settings`,
+      );
+
+      return;
+    }
+
+    const formatAmount = (amount: number) =>
+      amount.toLocaleString('en-IN', {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2,
+      });
+
+    const result =
+      await this.whatsappService.executeAutomation({
+        automationKey,
+
+        recipientPhone: phone,
+
+        recipientName: name,
+
+        referenceType: 'SOLAR_MITRA',
+
+        referenceId: mitraId,
+
+        occurrenceKey: 'created',
+
+        components: [
+          {
+            type: 'body',
+            parameters: [
+              {
+                type: 'text',
+                text: name,
+              },
+              {
+                type: 'text',
+                text: email,
+              },
+              {
+                type: 'text',
+                text: formatAmount(directReward),
+              },
+              {
+                type: 'text',
+                text: formatAmount(networkPoolAmount),
+              },
+            ],
+          },
+        ],
+      });
+
+    if (result.sent) {
+      console.log(
+        `[SOLAR_MITRA_WELCOME] Message submitted successfully for Solar Mitra ${mitraId}`,
+      );
+    } else {
+      console.log(
+        `[SOLAR_MITRA_WELCOME] Solar Mitra ${mitraId}: ${result.reason}`,
+      );
+    }
+  } catch {
+    console.error(
+      `[SOLAR_MITRA_WELCOME] Failed for Solar Mitra ${mitra?.id}`,
+    );
+  }
+}
+
   async createSolarMitra(
   body: any,
   user: any,
@@ -1115,7 +1260,7 @@ const password = primaryPhone;
   const publicReferralToken =
     await this.generatePublicReferralToken();
 
-  return this.dataSource.transaction(
+  const savedMitra = await this.dataSource.transaction(
     async (manager) => {
       const userRepository =
         manager.getRepository(User);
@@ -1313,11 +1458,17 @@ updatedBy:
             ).trim() || null,
         } as Partial<SolarMitra>);
 
-      return mitraRepository.save(
+            return mitraRepository.save(
         mitra,
       );
     },
   );
+
+  await this.sendSolarMitraWelcomeWhatsapp(
+    savedMitra,
+  );
+
+  return savedMitra;
 }
 
   async listSolarMitras(query: any) {

@@ -180,6 +180,19 @@ export class WhatsappService
   description:
     'Remind the assigned trading manager about pending dealer meeting follow-ups scheduled for today and created before today.',
 },
+{
+  automationKey: 'SOLAR_MITRA_WELCOME',
+  name: 'Solar Mitra Welcome Message',
+  triggerType: WhatsappAutomationTriggerType.EVENT,
+  recipientType: WhatsappRecipientType.STAFF,
+  templateName: 'solar_mitra_welcome_hi',
+  templateLanguage: 'hi',
+  triggerOffsetMinutes: null,
+  repeatAfterMinutes: null,
+  maxRepeatCount: null,
+  description:
+    'Welcome newly registered Solar Mitras with CRM login information, current referral reward, network incentive pool amount and the Solar CRM Play Store link.',
+},
   {
   automationKey: 'CUSTOMER_PAYMENT_RECEIVED',
   name: 'Customer Payment Received',
