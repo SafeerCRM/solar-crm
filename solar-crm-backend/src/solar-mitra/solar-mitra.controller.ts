@@ -1278,6 +1278,29 @@ async updateBulkPrintingStatus(
   );
 }
 
+@Get('collection/collector-options')
+async getCollectionCollectorOptions(
+  @Req() req: any,
+) {
+  this.assertStaffManagementAccess(req.user);
+
+  const roles: string[] =
+    Array.isArray(req.user?.roles)
+      ? req.user.roles
+      : [];
+
+  if (
+    !roles.includes(UserRole.OWNER) &&
+    !roles.includes(UserRole.FRANCHISE_HEAD)
+  ) {
+    throw new ForbiddenException(
+      'Only Owner or Solar Mitra Head can access collection collector options',
+    );
+  }
+
+  return this.service.getCollectionCollectorOptions();
+}
+
 @Patch(':id/collection-status')
 async updateCollectionStatus(
   @Req() req: any,

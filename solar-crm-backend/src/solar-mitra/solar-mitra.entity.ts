@@ -233,6 +233,18 @@ collectionUpdatedBy: number | null;
 @Column({ type: 'text', nullable: true })
 collectionUpdatedByName: string | null;
 
+@Column({ type: 'integer', nullable: true })
+collectionCollectorUserId: number | null;
+
+@Column({ type: 'text', nullable: true })
+collectionCollectorName: string | null;
+
+@Column({ type: 'text', nullable: true })
+collectionCollectorType:
+  | 'CRM_USER'
+  | 'MANUAL'
+  | null;
+
 @Column({
   type: 'text',
   default: SolarMitraPosterVerificationStatus.NOT_ATTACHED,

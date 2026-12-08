@@ -134,6 +134,9 @@ approvalResubmittedAt?: string | null;
 collectionUpdatedAt?: string | null;
 collectionUpdatedBy?: number | null;
 collectionUpdatedByName?: string | null;
+collectionCollectorUserId?: number | null;
+collectionCollectorName?: string | null;
+collectionCollectorType?: 'CRM_USER' | 'MANUAL' | null;
   posterPrintingUpdatedAt?: string | null;
   posterPrintingUpdatedBy?: number | null;
   posterPrintingUpdatedByName?: string | null;
@@ -713,6 +716,30 @@ const [mitraCollectionStatus, setMitraCollectionStatus] =
 
 const [updatingCollectionMitraId, setUpdatingCollectionMitraId] =
   useState<number | null>(null);
+
+  const [collectionCollectorOptions, setCollectionCollectorOptions] =
+  useState<{ id: number; name: string }[]>([]);
+
+const [loadingCollectionCollectors, setLoadingCollectionCollectors] =
+  useState(false);
+
+const [collectionEditingMitraId, setCollectionEditingMitraId] =
+  useState<number | null>(null);
+
+const [collectionCollectorType, setCollectionCollectorType] =
+  useState<'CRM_USER' | 'MANUAL'>('CRM_USER');
+
+const [collectionCollectorUserId, setCollectionCollectorUserId] =
+  useState<number | null>(null);
+
+const [collectionCollectorName, setCollectionCollectorName] =
+  useState('');
+
+const [collectionCollectorSearch, setCollectionCollectorSearch] =
+  useState('');
+
+const [showCollectionReport, setShowCollectionReport] =
+  useState(false);
 
 const [mitraPosterOverdueOnly, setMitraPosterOverdueOnly] =
   useState(false);
@@ -1394,6 +1421,66 @@ const updateIndividualPrintingStatus = async (
   }
 };
 
+const openCollectionCollectorEditor = async (
+  item: SolarMitra,
+) => {
+  if (
+    !canUpdateCollectionStatus ||
+    updatingCollectionMitraId !== null
+  ) {
+    return;
+  }
+
+  setCollectionEditingMitraId(item.id);
+
+  setCollectionCollectorType(
+    item.collectionCollectorType || 'CRM_USER',
+  );
+
+  setCollectionCollectorUserId(
+    item.collectionCollectorUserId || null,
+  );
+
+  setCollectionCollectorName(
+    item.collectionCollectorName || '',
+  );
+
+  setCollectionCollectorSearch('');
+
+  if (
+    collectionCollectorOptions.length > 0 ||
+    loadingCollectionCollectors
+  ) {
+    return;
+  }
+
+  try {
+    setLoadingCollectionCollectors(true);
+
+    const response = await axios.get(
+      `${API_BASE_URL}/solar-mitra/collection/collector-options`,
+      {
+        headers: getAuthHeaders(),
+      },
+    );
+
+    setCollectionCollectorOptions(
+      Array.isArray(response.data)
+        ? response.data
+        : [],
+    );
+  } catch (error) {
+    alert(
+      getErrorMessage(
+        error,
+        'Failed to load collector users',
+      ),
+    );
+  } finally {
+    setLoadingCollectionCollectors(false);
+  }
+};
+
 const updateMitraCollectionStatus = async (
   item: SolarMitra,
   collectionStatus:
@@ -1408,19 +1495,23 @@ const updateMitraCollectionStatus = async (
     return;
   }
 
+  if (collectionStatus === 'COLLECTED') {
+    await openCollectionCollectorEditor(item);
+    return;
+  }
+
   if (
     (item.collectionStatus || 'NOT_MARKED') ===
     collectionStatus
   ) {
+    setCollectionEditingMitraId(null);
     return;
   }
 
   const statusLabel =
-    collectionStatus === 'COLLECTED'
-      ? 'Collected'
-      : collectionStatus === 'NOT_COLLECTED'
-        ? 'Not Collected'
-        : 'Not Marked';
+    collectionStatus === 'NOT_COLLECTED'
+      ? 'Not Collected'
+      : 'Not Marked';
 
   const confirmed = window.confirm(
     `Mark ${item.name}'s Collection Status as ${statusLabel}?`,
@@ -1441,12 +1532,98 @@ const updateMitraCollectionStatus = async (
       },
     );
 
+    setCollectionEditingMitraId(null);
+
     await loadMitras();
   } catch (error) {
     alert(
       getErrorMessage(
         error,
         'Failed to update collection status',
+      ),
+    );
+  } finally {
+    setUpdatingCollectionMitraId(null);
+  }
+};
+
+const saveMitraCollectionCollector = async (
+  item: SolarMitra,
+) => {
+  if (
+    !canUpdateCollectionStatus ||
+    updatingCollectionMitraId !== null ||
+    collectionEditingMitraId !== item.id
+  ) {
+    return;
+  }
+
+  const selectedCollector =
+    collectionCollectorOptions.find(
+      (option) =>
+        option.id === collectionCollectorUserId,
+    );
+
+  const collectorName =
+    collectionCollectorType === 'CRM_USER'
+      ? selectedCollector?.name || ''
+      : collectionCollectorName.trim();
+
+  if (!collectorName) {
+    alert(
+      collectionCollectorType === 'CRM_USER'
+        ? 'Please select the collector user'
+        : 'Please enter the collector name',
+    );
+    return;
+  }
+
+  if (
+    collectionCollectorType === 'MANUAL' &&
+    collectorName.length > 150
+  ) {
+    alert(
+      'Collector name cannot exceed 150 characters',
+    );
+    return;
+  }
+
+  const confirmed = window.confirm(
+    `Confirm that ${collectorName} collected the material for ${item.name}?`,
+  );
+
+  if (!confirmed) return;
+
+  try {
+    setUpdatingCollectionMitraId(item.id);
+
+    await axios.patch(
+      `${API_BASE_URL}/solar-mitra/${item.id}/collection-status`,
+      {
+        collectionStatus: 'COLLECTED',
+        collectionCollectorType,
+        collectionCollectorUserId:
+          collectionCollectorType === 'CRM_USER'
+            ? collectionCollectorUserId
+            : null,
+        collectionCollectorName:
+          collectionCollectorType === 'MANUAL'
+            ? collectorName
+            : null,
+      },
+      {
+        headers: getAuthHeaders(),
+      },
+    );
+
+    setCollectionEditingMitraId(null);
+
+    await loadMitras();
+  } catch (error) {
+    alert(
+      getErrorMessage(
+        error,
+        'Failed to save collection details',
       ),
     );
   } finally {
@@ -2306,6 +2483,100 @@ const posterVerificationCounts = useMemo(() => {
 
   return counts;
 }, [posterSummaryMitras]);
+
+const collectionReport = useMemo(() => {
+  const report = {
+    total: mitras.length,
+    collected: 0,
+    notCollected: 0,
+    notMarked: 0,
+  };
+
+  const collectorMap = new Map<
+    string,
+    {
+      key: string;
+      name: string;
+      type: 'CRM_USER' | 'MANUAL' | 'NOT_RECORDED';
+      userId: number | null;
+      count: number;
+    }
+  >();
+
+  for (const item of mitras) {
+    const status =
+      item.collectionStatus || 'NOT_MARKED';
+
+    if (status === 'NOT_COLLECTED') {
+      report.notCollected++;
+      continue;
+    }
+
+    if (status !== 'COLLECTED') {
+      report.notMarked++;
+      continue;
+    }
+
+    report.collected++;
+
+    const collectorName =
+      item.collectionCollectorName
+        ?.trim()
+        .replace(/\s+/g, ' ') || '';
+
+    let key = 'NOT_RECORDED';
+    let name = 'Collector Not Recorded';
+
+    let type:
+      | 'CRM_USER'
+      | 'MANUAL'
+      | 'NOT_RECORDED' = 'NOT_RECORDED';
+
+    let userId: number | null = null;
+
+    if (
+      item.collectionCollectorType === 'CRM_USER' &&
+      item.collectionCollectorUserId
+    ) {
+      userId = item.collectionCollectorUserId;
+      key = `CRM_USER:${userId}`;
+      name = collectorName || `User #${userId}`;
+      type = 'CRM_USER';
+
+    } else if (collectorName) {
+      key = `MANUAL:${collectorName.toLowerCase()}`;
+      name = collectorName;
+      type = 'MANUAL';
+    }
+
+    const existing = collectorMap.get(key);
+
+    if (existing) {
+      existing.count++;
+    } else {
+      collectorMap.set(key, {
+        key,
+        name,
+        type,
+        userId,
+        count: 1,
+      });
+    }
+  }
+
+  const collectors = Array.from(
+    collectorMap.values(),
+  ).sort(
+    (a, b) =>
+      b.count - a.count ||
+      a.name.localeCompare(b.name),
+  );
+
+  return {
+    ...report,
+    collectors,
+  };
+}, [mitras]);
 
   const filteredMitras =
     useMemo(() => {
@@ -6186,6 +6457,20 @@ setMitraCollectionStatus('');
   Clear Filters
 </button>
 
+{canUpdateCollectionStatus && (
+  <button
+    type="button"
+    onClick={() => setShowCollectionReport(true)}
+    className="inline-flex items-center justify-center gap-2 rounded-xl border border-teal-700 bg-teal-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-teal-700"
+  >
+    <span>📊 Collection Report</span>
+
+    <span className="rounded-full bg-white/20 px-2 py-0.5 text-xs font-bold">
+      {collectionReport.collected}
+    </span>
+  </button>
+)}
+
             <button
               type="button"
               onClick={() =>
@@ -7297,7 +7582,7 @@ setMitraCollectionStatus('');
   )}
 
   {/* Independent Standee and Poster Printing */}
-<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+<div className="grid grid-cols-1 gap-3 sm:col-span-2 sm:grid-cols-2">
 
   {/* Small Standee */}
   <div className="rounded-xl border border-orange-200 bg-orange-50/40 p-3">
@@ -7378,10 +7663,12 @@ setMitraCollectionStatus('');
 </div>
 </div>
 
-<div className="mt-4 rounded-xl border border-gray-200 bg-gray-50 p-3">
+{/* Collection Details */}
+<div className="mt-4 rounded-xl border border-teal-200 bg-teal-50/30 p-3">
+
   <div className="flex flex-wrap items-center justify-between gap-2">
-    <p className="text-xs font-bold text-gray-700">
-      Collection Status
+    <p className="text-sm font-bold text-gray-800">
+      📦 Collection Details
     </p>
 
     <span
@@ -7401,49 +7688,331 @@ setMitraCollectionStatus('');
     </span>
   </div>
 
-  {canUpdateCollectionStatus && (
-    <select
-      value={item.collectionStatus || 'NOT_MARKED'}
-      disabled={updatingCollectionMitraId !== null}
-      onChange={(event) =>
-        void updateMitraCollectionStatus(
-          item,
-          event.target.value as
-            | 'COLLECTED'
-            | 'NOT_COLLECTED'
-            | 'NOT_MARKED',
-        )
-      }
-      className="mt-3 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm disabled:opacity-50"
-    >
-      <option value="NOT_MARKED">Not Marked</option>
-      <option value="COLLECTED">Collected</option>
-      <option value="NOT_COLLECTED">Not Collected</option>
-    </select>
-  )}
+  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
 
-  {updatingCollectionMitraId === item.id && (
-    <p className="mt-2 text-xs font-medium text-gray-500">
-      Updating collection status...
-    </p>
-  )}
+    {/* Collection Status */}
+    <div className="min-w-0 rounded-lg border border-gray-200 bg-white p-3">
+      <p className="text-xs font-semibold text-gray-500">
+        Collection Status
+      </p>
 
-  {item.collectionUpdatedAt && (
-    <div className="mt-2 space-y-1 text-xs text-gray-500">
-      {item.collectionUpdatedByName && (
-        <p>
-          Updated by: {item.collectionUpdatedByName}
+      {canUpdateCollectionStatus ? (
+        <select
+          value={
+            collectionEditingMitraId === item.id
+              ? 'COLLECTED'
+              : item.collectionStatus || 'NOT_MARKED'
+          }
+          disabled={updatingCollectionMitraId !== null}
+          onChange={(event) =>
+            void updateMitraCollectionStatus(
+              item,
+              event.target.value as
+                | 'COLLECTED'
+                | 'NOT_COLLECTED'
+                | 'NOT_MARKED',
+            )
+          }
+          className="mt-2 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium disabled:opacity-50"
+        >
+          <option value="NOT_MARKED">Not Marked</option>
+          <option value="COLLECTED">Collected</option>
+          <option value="NOT_COLLECTED">Not Collected</option>
+        </select>
+      ) : (
+        <p className="mt-2 text-sm font-bold text-gray-800">
+          {item.collectionStatus === 'COLLECTED'
+            ? 'Collected'
+            : item.collectionStatus === 'NOT_COLLECTED'
+              ? 'Not Collected'
+              : 'Not Marked'}
         </p>
       )}
+    </div>
 
-      <p>
-        Updated on:{' '}
+    {/* Actual Collector */}
+    <div className="min-w-0 rounded-lg border border-gray-200 bg-white p-3">
+      <p className="text-xs font-semibold text-gray-500">
+        Collected By
+      </p>
+
+      <p className="mt-2 break-words text-sm font-bold text-gray-900">
+        {item.collectionStatus === 'COLLECTED'
+          ? item.collectionCollectorName ||
+            'Collector Not Recorded'
+          : '—'}
+      </p>
+
+      {item.collectionStatus === 'COLLECTED' &&
+        item.collectionCollectorType && (
+          <p className="mt-1 text-xs text-gray-500">
+            {item.collectionCollectorType === 'CRM_USER'
+              ? 'CRM User'
+              : 'Manually Entered'}
+          </p>
+        )}
+
+      {canUpdateCollectionStatus &&
+        item.collectionStatus === 'COLLECTED' &&
+        collectionEditingMitraId !== item.id && (
+          <button
+            type="button"
+            disabled={updatingCollectionMitraId !== null}
+            onClick={() =>
+              void openCollectionCollectorEditor(item)
+            }
+            className="mt-2 text-xs font-bold text-teal-700 hover:underline disabled:opacity-50"
+          >
+            {item.collectionCollectorName
+              ? '✏️ Edit Collector'
+              : '+ Add Collector'}
+          </button>
+        )}
+    </div>
+
+  </div>
+
+  {/* Collector Selection Editor */}
+  {canUpdateCollectionStatus &&
+    collectionEditingMitraId === item.id && (
+      <div className="mt-3 rounded-xl border border-teal-300 bg-white p-3">
+
+        <p className="text-sm font-bold text-gray-800">
+          Who collected the material?
+        </p>
+
+        <div className="mt-3 grid grid-cols-2 gap-2">
+
+          <button
+            type="button"
+            disabled={updatingCollectionMitraId !== null}
+            onClick={() =>
+              setCollectionCollectorType('CRM_USER')
+            }
+            className={`rounded-lg border px-3 py-2 text-xs font-bold ${
+              collectionCollectorType === 'CRM_USER'
+                ? 'border-teal-600 bg-teal-600 text-white'
+                : 'border-gray-300 bg-white text-gray-600'
+            }`}
+          >
+            Select CRM User
+          </button>
+
+          <button
+            type="button"
+            disabled={updatingCollectionMitraId !== null}
+            onClick={() =>
+              setCollectionCollectorType('MANUAL')
+            }
+            className={`rounded-lg border px-3 py-2 text-xs font-bold ${
+              collectionCollectorType === 'MANUAL'
+                ? 'border-teal-600 bg-teal-600 text-white'
+                : 'border-gray-300 bg-white text-gray-600'
+            }`}
+          >
+            Enter Name Manually
+          </button>
+
+        </div>
+
+        {collectionCollectorType === 'CRM_USER' ? (
+          <div className="mt-3">
+
+            <input
+              type="text"
+              value={collectionCollectorSearch}
+              disabled={updatingCollectionMitraId !== null}
+              onChange={(event) =>
+                setCollectionCollectorSearch(
+                  event.target.value,
+                )
+              }
+              placeholder="Search user by name or ID..."
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-teal-500"
+            />
+
+            {loadingCollectionCollectors ? (
+              <p className="mt-3 text-xs text-gray-500">
+                Loading CRM users...
+              </p>
+            ) : (
+              <div className="mt-2 max-h-44 overflow-y-auto rounded-lg border border-gray-200">
+
+                {collectionCollectorOptions
+                  .filter((option) => {
+                    const search =
+                      collectionCollectorSearch
+                        .trim()
+                        .toLowerCase();
+
+                    return (
+                      !search ||
+                      option.name
+                        .toLowerCase()
+                        .includes(search) ||
+                      String(option.id).includes(search)
+                    );
+                  })
+                  .slice(0, 100)
+                  .map((option) => (
+                    <button
+                      key={option.id}
+                      type="button"
+                      disabled={
+                        updatingCollectionMitraId !== null
+                      }
+                      onClick={() => {
+                        setCollectionCollectorUserId(
+                          option.id,
+                        );
+                        setCollectionCollectorName(
+                          option.name,
+                        );
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 border-b border-gray-100 px-3 py-2 text-left text-sm last:border-b-0 ${
+                        collectionCollectorUserId === option.id
+                          ? 'bg-teal-100 font-bold text-teal-800'
+                          : 'bg-white text-gray-700 hover:bg-gray-50'
+                      }`}
+                    >
+                      <span className="break-words">
+                        {option.name}
+                      </span>
+
+                      <span className="shrink-0 text-xs text-gray-500">
+                        {collectionCollectorUserId === option.id
+                          ? '✓ '
+                          : ''}
+                        #{option.id}
+                      </span>
+                    </button>
+                  ))}
+
+                {!collectionCollectorOptions.some(
+                  (option) => {
+                    const search =
+                      collectionCollectorSearch
+                        .trim()
+                        .toLowerCase();
+
+                    return (
+                      !search ||
+                      option.name
+                        .toLowerCase()
+                        .includes(search) ||
+                      String(option.id).includes(search)
+                    );
+                  },
+                ) && (
+                  <p className="p-3 text-xs text-gray-500">
+                    No matching CRM users found.
+                  </p>
+                )}
+
+              </div>
+            )}
+
+            {collectionCollectorUserId !== null && (
+              <div className="mt-2 rounded-lg bg-teal-50 p-2 text-xs font-semibold text-teal-800">
+                Selected:{' '}
+                {collectionCollectorOptions.find(
+                  (option) =>
+                    option.id === collectionCollectorUserId,
+                )?.name || collectionCollectorName}
+              </div>
+            )}
+
+          </div>
+        ) : (
+          <div className="mt-3">
+            <label className="text-xs font-semibold text-gray-600">
+              Collector's Full Name
+            </label>
+
+            <input
+              type="text"
+              value={collectionCollectorName}
+              maxLength={150}
+              disabled={updatingCollectionMitraId !== null}
+              onChange={(event) =>
+                setCollectionCollectorName(
+                  event.target.value,
+                )
+              }
+              placeholder="Enter collector's full name"
+              className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-teal-500"
+            />
+          </div>
+        )}
+
+        <div className="mt-3 grid grid-cols-2 gap-2">
+
+          <button
+            type="button"
+            disabled={
+              updatingCollectionMitraId !== null ||
+              (
+                collectionCollectorType === 'CRM_USER'
+                  ? loadingCollectionCollectors ||
+                    !collectionCollectorOptions.some(
+                      (option) =>
+                        option.id === collectionCollectorUserId,
+                    )
+                  : !collectionCollectorName.trim()
+              )
+            }
+            onClick={() =>
+              void saveMitraCollectionCollector(item)
+            }
+            className="rounded-lg bg-teal-600 px-3 py-2 text-sm font-bold text-white hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {updatingCollectionMitraId === item.id
+              ? 'Saving...'
+              : 'Save Collection'}
+          </button>
+
+          <button
+            type="button"
+            disabled={updatingCollectionMitraId !== null}
+            onClick={() =>
+              setCollectionEditingMitraId(null)
+            }
+            className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+          >
+            Cancel
+          </button>
+
+        </div>
+
+      </div>
+    )}
+
+  {updatingCollectionMitraId === item.id &&
+    collectionEditingMitraId !== item.id && (
+      <p className="mt-2 text-xs font-medium text-gray-500">
+        Updating collection status...
+      </p>
+    )}
+
+  {/* Existing Collection Update Information */}
+  {item.collectionUpdatedAt && (
+    <div className="mt-3 flex flex-wrap justify-between gap-2 border-t border-teal-100 pt-2 text-[11px] text-gray-500">
+
+      {item.collectionUpdatedByName && (
+        <span>
+          Updated by: {item.collectionUpdatedByName}
+        </span>
+      )}
+
+      <span>
         {dayjs(item.collectionUpdatedAt).format(
           'DD MMM YYYY, hh:mm A',
         )}
-      </p>
+      </span>
+
     </div>
   )}
+
 </div>
 
                   {item.address && (
@@ -7576,6 +8145,363 @@ setMitraCollectionStatus('');
           </div>
         </div>
       )}
+
+      {showCollectionReport && canUpdateCollectionStatus && (
+  <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-3 sm:p-6">
+
+    <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+
+      {/* Report Header */}
+      <div className="flex items-center justify-between gap-3 border-b border-gray-200 bg-teal-50 px-4 py-4 sm:px-6">
+
+        <div>
+          <h2 className="text-lg font-bold text-gray-900 sm:text-xl">
+            📊 Solar Mitra Collection Report
+          </h2>
+
+          <p className="mt-1 text-xs text-gray-500">
+            Collector-wise material collection summary
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowCollectionReport(false)}
+          aria-label="Close collection report"
+          className="shrink-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-bold text-gray-600 hover:bg-gray-100"
+        >
+          ✕
+        </button>
+
+      </div>
+
+      <div className="overflow-y-auto p-4 sm:p-6">
+
+        {/* Summary Cards */}
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+
+          <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
+            <p className="text-xs font-bold text-blue-700">
+              Total Solar Mitras
+            </p>
+            <p className="mt-2 text-2xl font-bold text-blue-900">
+              {collectionReport.total.toLocaleString('en-IN')}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-green-200 bg-green-50 p-4">
+            <p className="text-xs font-bold text-green-700">
+              Collected
+            </p>
+            <p className="mt-2 text-2xl font-bold text-green-900">
+              {collectionReport.collected.toLocaleString('en-IN')}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-red-200 bg-red-50 p-4">
+            <p className="text-xs font-bold text-red-700">
+              Not Collected
+            </p>
+            <p className="mt-2 text-2xl font-bold text-red-900">
+              {collectionReport.notCollected.toLocaleString('en-IN')}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
+            <p className="text-xs font-bold text-gray-600">
+              Not Marked
+            </p>
+            <p className="mt-2 text-2xl font-bold text-gray-900">
+              {collectionReport.notMarked.toLocaleString('en-IN')}
+            </p>
+          </div>
+
+        </div>
+
+        {/* Collection Progress */}
+        <div className="mt-4 rounded-xl border border-gray-200 p-4">
+
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm font-bold text-gray-700">
+              Overall Collection Progress
+            </p>
+
+            <p className="text-sm font-bold text-teal-700">
+              {collectionReport.total
+                ? (
+                    (collectionReport.collected /
+                      collectionReport.total) *
+                    100
+                  ).toFixed(1)
+                : '0.0'}
+              %
+            </p>
+          </div>
+
+          <div className="mt-3 flex h-3 overflow-hidden rounded-full bg-gray-100">
+
+            <div
+              className="bg-green-500"
+              style={{
+                width: `${
+                  collectionReport.total
+                    ? (collectionReport.collected /
+                        collectionReport.total) *
+                      100
+                    : 0
+                }%`,
+              }}
+            />
+
+            <div
+              className="bg-red-400"
+              style={{
+                width: `${
+                  collectionReport.total
+                    ? (collectionReport.notCollected /
+                        collectionReport.total) *
+                      100
+                    : 0
+                }%`,
+              }}
+            />
+
+          </div>
+
+        </div>
+
+        {/* Collector-wise Report */}
+        <div className="mt-6">
+
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+
+            <div>
+              <h3 className="text-base font-bold text-gray-900">
+                Collector-wise Summary
+              </h3>
+
+              <p className="mt-1 text-xs text-gray-500">
+                Number of Solar Mitras collected by each person
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={collectionReport.collectors.length === 0}
+              onClick={() => {
+                const escapeCsv = (value: unknown) => {
+                  let text = String(value ?? '');
+
+                  if (/^[\s]*[=+\-@]/.test(text)) {
+                    text = "'" + text;
+                  }
+
+                  return `"${text.replace(/"/g, '""')}"`;
+                };
+
+                const rows = [
+                  [
+                    'Collector Name',
+                    'Collector Type',
+                    'CRM User ID',
+                    'Total Collected',
+                  ],
+                  ...collectionReport.collectors.map(
+                    (collector) => [
+                      collector.name,
+                      collector.type === 'CRM_USER'
+                        ? 'CRM User'
+                        : collector.type === 'MANUAL'
+                          ? 'Manual'
+                          : 'Not Recorded',
+                      collector.userId ?? '',
+                      collector.count,
+                    ],
+                  ),
+                  [
+                    'TOTAL',
+                    '',
+                    '',
+                    collectionReport.collected,
+                  ],
+                ];
+
+                const csv = rows
+                  .map((row) =>
+                    row.map(escapeCsv).join(','),
+                  )
+                  .join('\r\n');
+
+                const blob = new Blob(
+                  ['\uFEFF', csv],
+                  {
+                    type: 'text/csv;charset=utf-8;',
+                  },
+                );
+
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+
+                link.href = url;
+                link.download =
+                  `solar-mitra-collection-report-${dayjs().format('YYYY-MM-DD')}.csv`;
+
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+
+                setTimeout(() => {
+                  URL.revokeObjectURL(url);
+                }, 1000);
+              }}
+              className="rounded-lg bg-green-600 px-4 py-2 text-xs font-bold text-white hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              ↓ Download Report CSV
+            </button>
+
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-gray-200">
+
+            <table className="w-full min-w-[480px] text-left text-sm">
+
+              <thead className="bg-gray-100 text-xs font-bold text-gray-600">
+                <tr>
+                  <th className="px-4 py-3">S.No.</th>
+                  <th className="px-4 py-3">Collected By</th>
+                  <th className="px-4 py-3">Collector Type</th>
+                  <th className="px-4 py-3 text-right">
+                    Total Collected
+                  </th>
+                </tr>
+              </thead>
+
+              <tbody className="divide-y divide-gray-100">
+
+                {collectionReport.collectors.map(
+                  (collector, index) => (
+                    <tr
+                      key={collector.key}
+                      className={
+                        collector.type === 'NOT_RECORDED'
+                          ? 'bg-amber-50'
+                          : 'hover:bg-gray-50'
+                      }
+                    >
+
+                      <td className="px-4 py-3 text-gray-500">
+                        {index + 1}
+                      </td>
+
+                      <td className="px-4 py-3">
+
+                        <p className="font-bold text-gray-900">
+                          {collector.name}
+                        </p>
+
+                        {collector.userId !== null && (
+                          <p className="mt-1 text-xs text-gray-500">
+                            User ID: {collector.userId}
+                          </p>
+                        )}
+
+                      </td>
+
+                      <td className="px-4 py-3">
+
+                        <span
+                          className={`inline-block rounded-full px-2.5 py-1 text-xs font-semibold ${
+                            collector.type === 'CRM_USER'
+                              ? 'bg-blue-100 text-blue-700'
+                              : collector.type === 'MANUAL'
+                                ? 'bg-purple-100 text-purple-700'
+                                : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {collector.type === 'CRM_USER'
+                            ? 'CRM User'
+                            : collector.type === 'MANUAL'
+                              ? 'Manual'
+                              : 'Not Recorded'}
+                        </span>
+
+                      </td>
+
+                      <td className="px-4 py-3 text-right">
+
+                        <span className="text-base font-bold text-teal-700">
+                          {collector.count.toLocaleString('en-IN')}
+                        </span>
+
+                      </td>
+
+                    </tr>
+                  ),
+                )}
+
+                {collectionReport.collectors.length === 0 && (
+                  <tr>
+                    <td
+                      colSpan={4}
+                      className="px-4 py-10 text-center text-sm text-gray-500"
+                    >
+                      No collection records available.
+                    </td>
+                  </tr>
+                )}
+
+              </tbody>
+
+              <tfoot className="border-t border-teal-200 bg-teal-50">
+
+                <tr>
+                  <td
+                    colSpan={3}
+                    className="px-4 py-3 font-bold text-gray-900"
+                  >
+                    Total Collected
+                  </td>
+
+                  <td className="px-4 py-3 text-right text-lg font-bold text-teal-800">
+                    {collectionReport.collected.toLocaleString('en-IN')}
+                  </td>
+                </tr>
+
+              </tfoot>
+
+            </table>
+
+          </div>
+
+          <p className="mt-3 text-xs leading-relaxed text-gray-500">
+            Each collection represents one Solar Mitra record.
+            Historical collected records without a collector name
+            are shown under Collector Not Recorded.
+            This report reflects current collection statuses
+            and is independent of the card filters.
+          </p>
+
+        </div>
+
+      </div>
+
+      {/* Report Footer */}
+      <div className="flex justify-end border-t border-gray-200 bg-gray-50 px-4 py-3 sm:px-6">
+
+        <button
+          type="button"
+          onClick={() => setShowCollectionReport(false)}
+          className="rounded-lg bg-gray-800 px-5 py-2 text-sm font-bold text-white hover:bg-gray-900"
+        >
+          Close Report
+        </button>
+
+      </div>
+
+    </div>
+
+  </div>
+)}
 
       {activeTab === 'MEETINGS' && (
   <div className="space-y-4">

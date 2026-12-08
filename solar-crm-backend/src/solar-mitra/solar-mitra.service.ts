@@ -1107,6 +1107,9 @@ delete body.collectionStatus;
 delete body.collectionUpdatedAt;
 delete body.collectionUpdatedBy;
 delete body.collectionUpdatedByName;
+delete body.collectionCollectorUserId;
+delete body.collectionCollectorName;
+delete body.collectionCollectorType;
 
   const roles: UserRole[] =
     Array.isArray(user?.roles)
@@ -2304,6 +2307,24 @@ async updateSolarMitraBulkPrintingStatus(
   };
 }
 
+async getCollectionCollectorOptions() {
+  return this.dataSource
+    .getRepository(User)
+    .find({
+      select: {
+        id: true,
+        name: true,
+      },
+      where: {
+        isHidden: false,
+      },
+      order: {
+        name: 'ASC',
+        id: 'ASC',
+      },
+    });
+}
+
 async updateSolarMitraCollectionStatus(
   mitraId: number,
   body: any,
@@ -2325,29 +2346,100 @@ async updateSolarMitraCollectionStatus(
 
   const mitra = await this.getSolarMitra(mitraId);
 
+  let collectionCollectorUserId: number | null = null;
+  let collectionCollectorName: string | null = null;
+  let collectionCollectorType:
+    | 'CRM_USER'
+    | 'MANUAL'
+    | null = null;
+
+  if (status === 'COLLECTED') {
+    const collectorType = String(
+      body?.collectionCollectorType || '',
+    ).trim().toUpperCase();
+
+    if (collectorType === 'CRM_USER') {
+      const collectorUserId = Number(
+        body?.collectionCollectorUserId,
+      );
+
+      if (
+        !Number.isInteger(collectorUserId) ||
+        collectorUserId <= 0
+      ) {
+        throw new BadRequestException(
+          'Please select the user who collected the material',
+        );
+      }
+
+      const collector = await this.dataSource
+        .getRepository(User)
+        .findOne({
+          where: {
+            id: collectorUserId,
+            isHidden: false,
+          },
+        });
+
+      if (!collector) {
+        throw new BadRequestException(
+          'Selected collector user not found',
+        );
+      }
+
+      collectionCollectorUserId = collector.id;
+      collectionCollectorName = collector.name;
+      collectionCollectorType = 'CRM_USER';
+
+    } else if (collectorType === 'MANUAL') {
+      const collectorName = String(
+        body?.collectionCollectorName || '',
+      ).trim().replace(/\s+/g, ' ');
+
+      if (
+        !collectorName ||
+        collectorName.length > 150
+      ) {
+        throw new BadRequestException(
+          'Please enter a valid collector name (maximum 150 characters)',
+        );
+      }
+
+      collectionCollectorName = collectorName;
+      collectionCollectorType = 'MANUAL';
+
+    } else {
+      throw new BadRequestException(
+        'Please select or enter the person who collected the material',
+      );
+    }
+  }
+
   const collectionUpdatedAt = new Date();
   const collectionUpdatedBy = Number(user.id);
   const collectionUpdatedByName =
     String(user?.name || '').trim();
 
+  const collectionDetails: Partial<SolarMitra> = {
+    collectionStatus: status,
+    collectionCollectorUserId,
+    collectionCollectorName,
+    collectionCollectorType,
+    collectionUpdatedAt,
+    collectionUpdatedBy,
+    collectionUpdatedByName,
+  };
+
   await this.solarMitraRepository.update(
     mitra.id,
-    {
-      collectionStatus: status,
-      collectionUpdatedAt,
-      collectionUpdatedBy,
-      collectionUpdatedByName,
-    },
+    collectionDetails,
   );
 
   return {
     message:
       'Solar Mitra collection status updated successfully',
     id: mitra.id,
-    collectionStatus: status,
-    collectionUpdatedAt,
-    collectionUpdatedBy,
-    collectionUpdatedByName,
+    ...collectionDetails,
   };
 }
 
@@ -2559,6 +2651,9 @@ delete body.collectionStatus;
 delete body.collectionUpdatedAt;
 delete body.collectionUpdatedBy;
 delete body.collectionUpdatedByName;
+delete body.collectionCollectorUserId;
+delete body.collectionCollectorName;
+delete body.collectionCollectorType;
 
   const roles: UserRole[] =
     Array.isArray(user?.roles)
