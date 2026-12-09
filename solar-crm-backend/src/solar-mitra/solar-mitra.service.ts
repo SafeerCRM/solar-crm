@@ -2308,12 +2308,13 @@ async updateSolarMitraBulkPrintingStatus(
 }
 
 async getCollectionCollectorOptions() {
-  return this.dataSource
+  const users = await this.dataSource
     .getRepository(User)
     .find({
       select: {
         id: true,
         name: true,
+        roles: true,
       },
       where: {
         isHidden: false,
@@ -2323,6 +2324,18 @@ async getCollectionCollectorOptions() {
         id: 'ASC',
       },
     });
+
+  return users
+    .filter((user) =>
+      Array.isArray(user.roles) &&
+      user.roles.some(
+        (role) => role !== UserRole.SOLAR_MITRA,
+      ),
+    )
+    .map((user) => ({
+      id: user.id,
+      name: user.name,
+    }));
 }
 
 async updateSolarMitraCollectionStatus(
@@ -2381,11 +2394,17 @@ async updateSolarMitraCollectionStatus(
           },
         });
 
-      if (!collector) {
-        throw new BadRequestException(
-          'Selected collector user not found',
-        );
-      }
+      if (
+  !collector ||
+  !Array.isArray(collector.roles) ||
+  !collector.roles.some(
+    (role) => role !== UserRole.SOLAR_MITRA,
+  )
+) {
+  throw new BadRequestException(
+    'Please select an active CRM user',
+  );
+}
 
       collectionCollectorUserId = collector.id;
       collectionCollectorName = collector.name;
