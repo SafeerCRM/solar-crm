@@ -1322,7 +1322,21 @@ window.location.href =
               <div className="mt-3 rounded-xl bg-gray-100 p-3">
                 <p className="font-semibold text-gray-800">{user.name}</p>
                 <p className="text-xs text-gray-500">
-                  {userRoles.length > 0 ? userRoles.join(', ') : 'No roles assigned'}
+                  {userRoles.length > 0
+  ? userRoles
+      .map((role) => {
+        if (role === 'FRANCHISE_MANAGER') {
+          return 'SOLAR MITRA MANAGER';
+        }
+
+        if (role === 'FRANCHISE_HEAD') {
+          return 'SOLAR MITRA HEAD';
+        }
+
+        return role;
+      })
+      .join(', ')
+  : 'No roles assigned'}
                 </p>
               </div>
             )}
