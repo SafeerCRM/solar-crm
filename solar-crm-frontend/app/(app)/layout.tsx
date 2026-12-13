@@ -202,6 +202,16 @@ const navItems = [
 },
 
 {
+  name: 'Meeting Manager Accountability',
+  href: '/meeting-accountability',
+  roles: [
+    'OWNER',
+    'MARKETING_HEAD',
+    'MEETING_ASSISTANT',
+  ],
+},
+
+{
   name: 'Trading Meetings',
   href: '/trading-meeting',
   roles: ['OWNER', 'PROJECT_MANAGER', 'ACCOUNT_MANAGER', 'TRADING_MANAGER', 'MEETING_MANAGER', 'TRADING_HEAD', 'MARKETING_HEAD'],

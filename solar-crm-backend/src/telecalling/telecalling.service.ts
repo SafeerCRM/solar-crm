@@ -27,13 +27,20 @@ import { User } from '../users/user.entity';
 import { ContactCallHistory } from './contact-call-history.entity';
 import { ContactNote } from './contact-note.entity';
 import { UserRole } from '../users/user.entity';
-import { Meeting } from '../meeting/meeting.entity';
+import {
+  Meeting,
+  MeetingCategory,
+  MeetingStatus,
+} from '../meeting/meeting.entity';
 import { Cron } from '@nestjs/schedule';
 import { createClient } from '@supabase/supabase-js';
 import { randomUUID } from 'crypto';
 import { LeadsService } from '../leads/leads.service';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { StaffPushNotificationService } from '../push-notification/staff-push-notification.service';
+import { MeetingAssignmentService } from '../meeting-accountability/meeting-assignment.service';
+import { MeetingAssignmentNotificationService } from '../meeting-accountability/meeting-assignment-notification.service';
+import { MeetingActivityEventService } from '../meeting-accountability/meeting-activity-event.service';
 
 type RecycleContactFilters = {
   fromTelecallerId: number;
@@ -105,10 +112,19 @@ private readonly meetingRepository: Repository<Meeting>,
 
     private readonly whatsappService: WhatsappService,
 
-    private readonly staffPushNotificationService:
+   private readonly staffPushNotificationService:
   StaffPushNotificationService,
 
-  ) {}
+private readonly meetingAssignmentService:
+  MeetingAssignmentService,
+
+private readonly meetingAssignmentNotificationService:
+  MeetingAssignmentNotificationService,
+
+private readonly meetingActivityEventService:
+  MeetingActivityEventService,
+
+) {}
 
   private getRoles(user: any): string[] {
     if (Array.isArray(user?.roles)) return user.roles;
@@ -2887,12 +2903,13 @@ await contactRepository.save(contact);
 );
 }
 
-   async convertContactToMeeting(
+ async convertContactToMeeting(
   id: number,
   meetingManagerId: number,
   user: any,
   note?: string,
   meetingRating?: number | null,
+  scheduledAt?: string,
 ) {
   let normalizedMeetingRating: number | undefined;
 
@@ -2917,6 +2934,9 @@ await contactRepository.save(contact);
   const transactionResult =
   await this.contactRepository.manager.transaction(
   async (manager) => {
+    const trackingEnabled =
+  await this.meetingActivityEventService
+    .lockActivityConfiguration(manager);
     const contactRepository = manager.getRepository(
       this.contactRepository.target,
     );
@@ -3036,6 +3056,14 @@ const finalMeetingNotes = latestContext
 
     let notificationMeetingId: number | null = null;
 
+let accountabilityHandled = false;
+
+let accountabilityAttemptId: number | null = null;
+
+let finalMeetingManagerId = meetingManager.id;
+
+let finalMeetingManagerName = meetingManager.name;
+
 const previousAssignedTo = Number(
   existingMeeting?.assignedTo || 0,
 );
@@ -3045,7 +3073,45 @@ const assignmentChanged =
   previousAssignedTo !== Number(meetingManager.id);
 
 if (existingMeeting) {
-    notificationMeetingId = existingMeeting.id;
+
+  notificationMeetingId = existingMeeting.id;
+
+  // Protect ownership even when the selected manager
+  // appears unchanged before acquiring the group lock.
+  if (
+    trackingEnabled &&
+    existingMeeting.meetingCategory ===
+      MeetingCategory.COMPANY_MEETING &&
+    !existingMeeting.solarStoreId
+  ) {
+    await this.meetingAssignmentService
+      .lockMeetingForVersionUpdate(
+        manager,
+        existingMeeting,
+      );
+  }
+
+  if (
+    trackingEnabled &&
+    assignmentChanged &&
+    existingMeeting.meetingCategory ===
+      MeetingCategory.COMPANY_MEETING &&
+    !existingMeeting.solarStoreId
+  ) {
+    const proposedMeeting =
+      meetingRepository.create({
+        ...existingMeeting,
+        assignedTo: meetingManager.id,
+        assignedToName: meetingManager.name,
+      });
+
+    await this.meetingAssignmentService
+      .settleMeetingVersionBeforeSave(
+        manager,
+        existingMeeting,
+        proposedMeeting,
+      );
+  }
 
     await meetingRepository.update(existingMeeting.id, {
       ...(
@@ -3063,9 +3129,93 @@ if (existingMeeting) {
       assignedTo: meetingManager.id,
       assignedToName: meetingManager.name,
       notes: `Reassigned from telecalling contact by ${user.name}\n\nLatest Context:\n${finalMeetingNotes}`,
-      scheduledAt: new Date(),
-    } as any);
-    } else {
+
+
+} as any);
+
+if (
+  trackingEnabled &&
+  assignmentChanged &&
+  existingMeeting.meetingCategory ===
+    MeetingCategory.COMPANY_MEETING &&
+  !existingMeeting.solarStoreId
+) {
+  const updatedMeeting =
+    await meetingRepository.findOneOrFail({
+      where: {
+        id: existingMeeting.id,
+      },
+    });
+
+  const assignmentResult =
+    await this.meetingAssignmentService
+      .synchronizeMeetingVersionAssignment(
+        manager,
+        existingMeeting,
+        updatedMeeting,
+        user,
+      );
+
+  if (
+    assignmentResult.notificationRequired &&
+    assignmentResult.attemptId
+  ) {
+    accountabilityHandled = true;
+
+    accountabilityAttemptId =
+      assignmentResult.attemptId;
+  }
+
+  const finalMeeting =
+    await meetingRepository.findOneOrFail({
+      where: {
+        id: existingMeeting.id,
+      },
+    });
+
+  finalMeetingManagerId =
+    Number(finalMeeting.assignedTo);
+
+  finalMeetingManagerName =
+    finalMeeting.assignedToName ||
+    meetingManager.name;
+}
+
+} else {
+    if (
+      typeof scheduledAt !== 'string' ||
+      !scheduledAt.trim()
+    ) {
+      throw new BadRequestException(
+        'Meeting appointment date and time are required',
+      );
+    }
+
+    const appointmentValue = scheduledAt.trim();
+
+    if (
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(
+        appointmentValue,
+      )
+    ) {
+      throw new BadRequestException(
+        'Invalid meeting appointment date and time',
+      );
+    }
+
+    const appointmentDate = new Date(
+      appointmentValue,
+    );
+
+    if (
+      Number.isNaN(appointmentDate.getTime()) ||
+      appointmentDate.toISOString() !== appointmentValue
+    ) {
+      throw new BadRequestException(
+        'Invalid meeting appointment date and time',
+      );
+    }
+
     const savedMeeting = await meetingRepository.save({
      leadId: null,
 
@@ -3090,13 +3240,59 @@ if (existingMeeting) {
       meetingCategory: 'COMPANY_MEETING',
       status: 'SCHEDULED',
       notes: `Converted from telecalling contact by ${user.name}\n\nLatest Context:\n${finalMeetingNotes}`,
-      scheduledAt: new Date(),
+      scheduledAt: appointmentValue,
             createdBy: user.id,
       createdByName: user.name,
     } as any);
 
     notificationMeetingId = savedMeeting.id;
+
+if (trackingEnabled) {
+  const assignmentResult =
+    await this.meetingAssignmentService
+      .startAssignmentCycle(
+        savedMeeting.id,
+        user,
+        {
+          assignmentSource:
+            'TELECALLING_CONVERSION',
+
+          contactCity:
+            contact.city || undefined,
+        },
+        manager,
+      );
+
+  if (assignmentResult.handled) {
+    accountabilityHandled = true;
+
+    if (
+      'notificationRequired' in assignmentResult &&
+      assignmentResult.notificationRequired &&
+      'attempt' in assignmentResult &&
+      assignmentResult.attempt
+    ) {
+      accountabilityAttemptId =
+        assignmentResult.attempt.id;
+    }
+
+    const finalMeeting =
+      await meetingRepository.findOneOrFail({
+        where: {
+          id: savedMeeting.id,
+        },
+      });
+
+    finalMeetingManagerId =
+      Number(finalMeeting.assignedTo);
+
+    finalMeetingManagerName =
+      finalMeeting.assignedToName ||
+      meetingManager.name;
   }
+}
+
+}
 
   const nextStage = this.isStageProgressionValid(
     (contact as any).stage,
@@ -3133,21 +3329,47 @@ if (existingMeeting) {
     message: existingMeeting
       ? 'Meeting reassigned successfully'
       : 'Contact converted to meeting successfully',
-    meetingManagerId: meetingManager.id,
-    meetingManagerName: meetingManager.name,
+    meetingManagerId: finalMeetingManagerId,
+meetingManagerName: finalMeetingManagerName,
     leadId: existingMeeting?.leadId ?? null,
 meetingId: notificationMeetingId,
   },
 
-  notificationMeetingId,
-  assignmentChanged,
-  previousAssignedTo,
-  isNewMeeting: !existingMeeting,
+ notificationMeetingId,
+
+assignmentChanged:
+  !existingMeeting ||
+  previousAssignedTo !== finalMeetingManagerId,
+
+previousAssignedTo,
+
+isNewMeeting: !existingMeeting,
+
+accountabilityHandled,
+
+accountabilityAttemptId,
 };
   },
 );
 
 // The database transaction has successfully committed.
+
+if (
+  transactionResult.accountabilityAttemptId !== null
+) {
+  try {
+    await this.meetingAssignmentNotificationService
+      .notifyAssignment(
+        transactionResult.accountabilityAttemptId,
+      );
+  } catch (error) {
+    console.error(
+      '[MEETING_ACCOUNTABILITY] Telecalling assignment notification failed:',
+      error,
+    );
+  }
+}
+
 if (
   transactionResult.assignmentChanged &&
   transactionResult.notificationMeetingId &&
@@ -3172,11 +3394,13 @@ if (
           ? `created-${notificationMeeting.id}`
           : `telecalling-reassigned-${transactionResult.previousAssignedTo}-${notificationMeeting.assignedTo}-${randomUUID()}`;
 
-      void this.whatsappService.sendMeetingManagerAssignment(
-        notificationMeeting,
-        Number(user.id),
-        occurrenceKey,
-      );
+     if (!transactionResult.accountabilityHandled) {
+  void this.whatsappService.sendMeetingManagerAssignment(
+    notificationMeeting,
+    Number(user.id),
+    occurrenceKey,
+  );
+}
 
       void this.staffPushNotificationService.sendMeetingManagerAssignment(
   notificationMeeting,

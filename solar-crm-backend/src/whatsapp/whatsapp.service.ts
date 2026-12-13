@@ -173,6 +173,33 @@ export class WhatsappService
     'Notify the assigned meeting manager when a meeting is newly assigned or reassigned.',
 },
 {
+  automationKey:
+    'MEETING_MANAGER_ASSIGNMENT_RESPONSE',
+
+  name:
+    'Meeting Manager Assignment - Accept / Reject',
+
+  triggerType:
+    WhatsappAutomationTriggerType.EVENT,
+
+  recipientType:
+    WhatsappRecipientType.STAFF,
+
+  templateName:
+    'meeting_manager_assignment_v2_hi',
+
+  templateLanguage: 'hi',
+
+  triggerOffsetMinutes: null,
+
+  repeatAfterMinutes: null,
+
+  maxRepeatCount: null,
+
+  description:
+    'Send meeting assignment notifications with Accept and Reject options, response deadline monitoring and assignment accountability.',
+},
+{
   automationKey: 'TRADING_DEALER_MEETING_REMINDER',
   name: 'Trading Dealer Meeting Reminder',
   triggerType: WhatsappAutomationTriggerType.UPCOMING,
@@ -367,6 +394,755 @@ private readonly projectCustomerConfirmationHistoryRepository:
 
 async onModuleInit() {
   await this.ensureDefaultAutomations();
+}
+
+async sendMeetingAssignmentRejectionPrompt(
+  input: {
+    attemptId: number;
+    meetingId: number;
+    managerPhone: string;
+    managerName: string;
+  },
+): Promise<{
+  sent: boolean;
+  reason: string;
+  whatsappLogId?: number;
+  whatsappMessageId?: string;
+  whatsappSentAt?: Date;
+}> {
+  const automationKey =
+    'MEETING_MANAGER_ASSIGNMENT_RESPONSE';
+
+  const referenceType =
+    'MEETING_ASSIGNMENT_ATTEMPT';
+
+  const attemptId =
+    Number(input.attemptId);
+
+  const meetingId =
+    Number(input.meetingId);
+
+  if (
+    !Number.isSafeInteger(attemptId) ||
+    attemptId <= 0 ||
+    !Number.isSafeInteger(meetingId) ||
+    meetingId <= 0
+  ) {
+    return {
+      sent: false,
+      reason: 'INVALID_ASSIGNMENT_IDENTIFIERS',
+    };
+  }
+
+  if (
+    !this.automationsEnabled ||
+    this.sendMode !== 'PRODUCTION'
+  ) {
+    return {
+      sent: false,
+      reason: 'WHATSAPP_AUTOMATION_UNAVAILABLE',
+    };
+  }
+
+  const automation =
+    await this.getAutomation(
+      automationKey,
+    );
+
+  if (!automation?.isEnabled) {
+    return {
+      sent: false,
+      reason: 'AUTOMATION_DISABLED',
+    };
+  }
+
+  const recipientPhone =
+    this.normalizePhone(
+      input.managerPhone,
+    );
+
+  if (
+    !/^91[6-9]\d{9}$/.test(
+      recipientPhone,
+    )
+  ) {
+    return {
+      sent: false,
+      reason: 'INVALID_MANAGER_PHONE',
+    };
+  }
+
+  if (
+    process.env
+      .WHATSAPP_AUTOMATION_ROLLOUT_LOCK !==
+    'RELEASED'
+  ) {
+    const allowedPhones = (
+      process.env
+        .WHATSAPP_AUTOMATION_ALLOWED_PHONES ||
+      ''
+    )
+      .split(',')
+      .map((phone) =>
+        this.normalizePhone(
+          phone.trim(),
+        ),
+      )
+      .filter(Boolean);
+
+    if (
+      !allowedPhones.includes(
+        recipientPhone,
+      )
+    ) {
+      return {
+        sent: false,
+        reason:
+          'RECIPIENT_NOT_ALLOWED_FOR_ROLLOUT',
+      };
+    }
+  }
+
+  const deduplicationKey = [
+    automationKey,
+    referenceType,
+    String(attemptId),
+    'rejection-reason-prompt',
+  ].join(':');
+
+  const recoverExistingPrompt =
+    async () => {
+      const log =
+        await this.messageRepository.findOne({
+          where: {
+            deduplicationKey,
+          },
+        });
+
+      if (!log) {
+        return null;
+      }
+
+      if (
+        log.direction !==
+          WhatsappMessageDirection.OUTBOUND ||
+        log.messageType !==
+          WhatsappMessageType.TEXT ||
+        log.automationKey !== automationKey ||
+        log.referenceType !== referenceType ||
+        String(log.referenceId) !==
+          String(attemptId) ||
+        log.recipientPhone !== recipientPhone
+      ) {
+        return {
+          sent: false,
+          reason:
+            'REJECTION_PROMPT_LOG_MISMATCH',
+        };
+      }
+
+      if (
+        [
+          WhatsappMessageStatus.SENT,
+          WhatsappMessageStatus.DELIVERED,
+          WhatsappMessageStatus.READ,
+        ].includes(log.status) &&
+        log.metaMessageId &&
+        log.sentAt
+      ) {
+        return {
+          sent: true,
+
+          reason:
+            'REJECTION_PROMPT_CONFIRMED',
+
+          whatsappLogId:
+            log.id,
+
+          whatsappMessageId:
+            log.metaMessageId,
+
+          whatsappSentAt:
+            log.sentAt,
+        };
+      }
+
+      return {
+        sent: false,
+
+        reason:
+          `EXISTING_REJECTION_PROMPT_${log.status}`,
+      };
+    };
+
+  const existing =
+    await recoverExistingPrompt();
+
+  if (existing) {
+    return existing;
+  }
+
+  const managerName =
+    String(
+      input.managerName ||
+        'मीटिंग मैनेजर',
+    )
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 100);
+
+  const message = [
+    `नमस्कार ${managerName},`,
+    '',
+    `मीटिंग ID: ${meetingId}`,
+    '',
+    'आपने इस मीटिंग को अस्वीकार करने का विकल्प चुना है।',
+    '',
+    'कृपया इसी संदेश पर Reply करके मीटिंग अस्वीकार करने का स्पष्ट कारण लिखें।',
+    '',
+    'कारण देना अनिवार्य है। कारण प्राप्त होने के बाद ही मीटिंग अस्वीकार मानी जाएगी।',
+    '',
+    'निर्धारित जवाब देने की समय सीमा अभी भी जारी है।',
+    '',
+    'धन्यवाद,',
+    'Aditya Solars',
+  ].join('\n');
+
+  try {
+    await this.sendTextMessage(
+      recipientPhone,
+
+      message,
+
+      {
+        recipientType:
+          WhatsappRecipientType.STAFF,
+
+        recipientName:
+          managerName,
+
+        automationKey,
+
+        referenceType,
+
+        referenceId:
+          attemptId,
+
+        deduplicationKey,
+      },
+    );
+
+    const saved =
+      await recoverExistingPrompt();
+
+    return saved || {
+      sent: false,
+
+      reason:
+        'REJECTION_PROMPT_LOG_NOT_CONFIRMED',
+    };
+  } catch (error: any) {
+    const saved =
+      await recoverExistingPrompt();
+
+    if (saved) {
+      return saved;
+    }
+
+    console.error(
+      `[MEETING_REJECTION_PROMPT] Attempt ${attemptId}:`,
+      error?.message || error,
+    );
+
+    return {
+      sent: false,
+
+      reason:
+        'REJECTION_PROMPT_SEND_FAILED',
+    };
+  }
+}
+
+async sendMeetingManagerAssignmentResponse(
+  meeting: {
+  id: number;
+  meetingGroupId?: number | null;
+  assignedTo?: number | null;
+    customerName?: string | null;
+    mobile?: string | null;
+    address?: string | null;
+    gpsAddress?: string | null;
+    scheduledAt?: Date | string | null;
+    meetingRating?: number | null;
+    meetingCategory?: string | null;
+    notes?: string | null;
+    solarStoreId?: number | null;
+  },
+   attempt: {
+  id: number;
+  meetingId: number;
+  meetingGroupId: number;
+  managerUserId: number;
+    managerPhone: string;
+    isCurrentAssignment: boolean;
+    responseStatus: string;
+    settingsSnapshot: Record<string, any>;
+  },
+): Promise<{
+  sent: boolean;
+  reason: string;
+  whatsappLogId?: number;
+  whatsappMessageId?: string;
+  whatsappSentAt?: Date;
+  messageStatus?: WhatsappMessageStatus;
+}> {
+  const automationKey =
+    'MEETING_MANAGER_ASSIGNMENT_RESPONSE';
+
+  const referenceType =
+    'MEETING_ASSIGNMENT_ATTEMPT';
+
+  const attemptId = Number(attempt.id);
+
+  const meetingId = Number(meeting.id);
+
+  const managerId = Number(
+    attempt.managerUserId,
+  );
+
+  if (
+    !Number.isSafeInteger(attemptId) ||
+    attemptId <= 0 ||
+    !Number.isSafeInteger(meetingId) ||
+    meetingId <= 0 ||
+    !Number.isSafeInteger(managerId) ||
+    managerId <= 0
+  ) {
+    return {
+      sent: false,
+      reason: 'INVALID_ASSIGNMENT_IDENTIFIERS',
+    };
+  }
+
+ const meetingGroupId = Number(
+  meeting.meetingGroupId ||
+    meeting.id,
+);
+
+const assignmentGroupId = Number(
+  attempt.meetingGroupId,
+);
+
+if (
+  !Number.isSafeInteger(assignmentGroupId) ||
+  assignmentGroupId <= 0 ||
+  meetingGroupId !== assignmentGroupId ||
+  Number(meeting.assignedTo) !== managerId ||
+  !attempt.isCurrentAssignment ||
+  attempt.responseStatus !== 'PENDING'
+) {
+  return {
+    sent: false,
+    reason: 'ASSIGNMENT_IS_NOT_CURRENT',
+  };
+}
+
+  if (
+    String(meeting.meetingCategory || '')
+      .trim()
+      .toUpperCase() !== 'COMPANY_MEETING' ||
+    meeting.solarStoreId
+  ) {
+    return {
+      sent: false,
+      reason: 'MEETING_CATEGORY_EXCLUDED',
+    };
+  }
+
+  if (
+    attempt.settingsSnapshot
+      ?.whatsappResponseEnabled !== true
+  ) {
+    return {
+      sent: false,
+      reason: 'ASSIGNMENT_WHATSAPP_DISABLED',
+    };
+  }
+
+  const responseMinutes = Number(
+    attempt.settingsSnapshot
+      ?.responseDeadlineMinutes,
+  );
+
+  if (
+    !Number.isSafeInteger(responseMinutes) ||
+    responseMinutes < 1 ||
+    responseMinutes > 10080
+  ) {
+    return {
+      sent: false,
+      reason: 'INVALID_RESPONSE_DURATION',
+    };
+  }
+
+  const recipientPhone =
+    this.normalizePhone(
+      attempt.managerPhone,
+    );
+
+  if (
+    !/^91[6-9]\d{9}$/.test(
+      recipientPhone,
+    )
+  ) {
+    return {
+      sent: false,
+      reason: 'INVALID_ASSIGNMENT_PHONE',
+    };
+  }
+
+  const occurrenceKey = 'initial';
+
+  const deduplicationKey = [
+    automationKey,
+    referenceType,
+    String(attemptId),
+    occurrenceKey,
+  ].join(':');
+
+  /*
+   * Recover a previously sent notification
+   * without sending it a second time.
+   */
+  const recoverExistingMessage =
+    async () => {
+      const log =
+        await this.messageRepository.findOne({
+          where: {
+            deduplicationKey,
+          },
+        });
+
+      if (!log) {
+        return null;
+      }
+
+      if (
+        log.automationKey !== automationKey ||
+        log.referenceType !== referenceType ||
+        String(log.referenceId) !==
+          String(attemptId) ||
+        log.recipientPhone !== recipientPhone ||
+        log.templateName !==
+          'meeting_manager_assignment_v2_hi' ||
+        log.templateLanguage !== 'hi'
+      ) {
+        return {
+          sent: false,
+          reason: 'ASSIGNMENT_MESSAGE_LOG_MISMATCH',
+        };
+      }
+
+      if (
+        [
+          'SENT',
+          'DELIVERED',
+          'READ',
+        ].includes(String(log.status)) &&
+        log.metaMessageId &&
+        log.sentAt
+      ) {
+        return {
+          sent: true,
+          reason: 'ASSIGNMENT_MESSAGE_CONFIRMED',
+          whatsappLogId: log.id,
+          whatsappMessageId:
+            log.metaMessageId,
+          whatsappSentAt: log.sentAt,
+          messageStatus: log.status,
+        };
+      }
+
+      return {
+        sent: false,
+        reason:
+          `EXISTING_ASSIGNMENT_MESSAGE_${log.status}`,
+        whatsappLogId: log.id,
+        messageStatus: log.status,
+      };
+    };
+
+  const existingMessage =
+    await recoverExistingMessage();
+
+  if (existingMessage) {
+    return existingMessage;
+  }
+
+  const manager =
+    await this.userRepository.findOne({
+      where: {
+        id: managerId,
+        isHidden: false,
+      },
+
+      select: [
+        'id',
+        'name',
+        'roles',
+        'mobileNumber',
+        'isHidden',
+      ],
+    });
+
+  if (
+    !manager ||
+    !manager.roles?.includes(
+      UserRole.MEETING_MANAGER,
+    )
+  ) {
+    return {
+      sent: false,
+      reason: 'INVALID_MEETING_MANAGER',
+    };
+  }
+
+  if (
+    this.normalizePhone(
+      manager.mobileNumber || '',
+    ) !== recipientPhone
+  ) {
+    return {
+      sent: false,
+      reason: 'MANAGER_PHONE_HAS_CHANGED',
+    };
+  }
+
+  const cleanText = (
+    value: unknown,
+    fallback: string,
+    maxLength: number,
+  ): string => {
+    const text =
+      String(value ?? '')
+        .replace(/\s+/g, ' ')
+        .trim() || fallback;
+
+    const characters =
+      Array.from(text);
+
+    return characters.length > maxLength
+      ? `${characters
+          .slice(0, maxLength - 3)
+          .join('')}...`
+      : text;
+  };
+
+  const scheduledAt =
+    meeting.scheduledAt
+      ? new Date(meeting.scheduledAt)
+      : null;
+
+  if (
+    !scheduledAt ||
+    !Number.isFinite(
+      scheduledAt.getTime(),
+    )
+  ) {
+    return {
+      sent: false,
+      reason: 'INVALID_MEETING_SCHEDULE',
+    };
+  }
+
+  const timezone = String(
+    attempt.settingsSnapshot?.timezone ||
+      'Asia/Kolkata',
+  );
+
+  const meetingDate =
+    new Intl.DateTimeFormat('hi-IN', {
+      timeZone: timezone,
+      day: '2-digit',
+      month: 'long',
+      year: 'numeric',
+    }).format(scheduledAt);
+
+  const meetingTime =
+    new Intl.DateTimeFormat('hi-IN', {
+      timeZone: timezone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(scheduledAt);
+
+  const rating =
+    Number(meeting.meetingRating);
+
+  const ratingText =
+    Number.isInteger(rating) &&
+    rating >= 1 &&
+    rating <= 10
+      ? `${rating}/10`
+      : 'रेटिंग उपलब्ध नहीं';
+
+  const managerName = cleanText(
+    manager.name,
+    'मीटिंग मैनेजर',
+    60,
+  );
+
+  const customerName = cleanText(
+    meeting.customerName,
+    'नाम उपलब्ध नहीं',
+    60,
+  );
+
+  const customerMobile = cleanText(
+    meeting.mobile,
+    'मोबाइल उपलब्ध नहीं',
+    25,
+  );
+
+  const customerAddress = cleanText(
+    meeting.address,
+    cleanText(
+      meeting.gpsAddress,
+      'पता उपलब्ध नहीं',
+      120,
+    ),
+    120,
+  );
+
+  const notes = cleanText(
+    meeting.notes,
+    'नोट्स उपलब्ध नहीं',
+    120,
+  );
+
+  const bodyValues = [
+    managerName,
+    String(meetingId),
+    customerName,
+    customerMobile,
+    customerAddress,
+    meetingDate,
+    meetingTime,
+    ratingText,
+    notes,
+    String(responseMinutes),
+  ];
+
+  try {
+    const result =
+      await this.executeAutomation({
+        automationKey,
+
+        recipientPhone,
+
+        recipientName: managerName,
+
+        referenceType,
+
+        referenceId: attemptId,
+
+        occurrenceKey,
+
+        components: [
+          {
+            type: 'body',
+
+            parameters:
+              bodyValues.map(
+                (text) => ({
+                  type: 'text',
+                  text,
+                }),
+              ),
+          },
+
+          {
+            type: 'button',
+            sub_type: 'url',
+            index: '0',
+
+            parameters: [
+              {
+                type: 'text',
+                text: String(meetingId),
+              },
+            ],
+          },
+
+          {
+            type: 'button',
+            sub_type: 'quick_reply',
+            index: '1',
+
+            parameters: [
+              {
+                type: 'payload',
+                payload:
+                  `MMA_ACCEPT:${attemptId}`,
+              },
+            ],
+          },
+
+          {
+            type: 'button',
+            sub_type: 'quick_reply',
+            index: '2',
+
+            parameters: [
+              {
+                type: 'payload',
+                payload:
+                  `MMA_REJECT:${attemptId}`,
+              },
+            ],
+          },
+        ],
+      });
+
+    const savedMessage =
+      await recoverExistingMessage();
+
+    if (savedMessage) {
+      return savedMessage;
+    }
+
+    return {
+      sent: false,
+
+      reason: result.sent
+        ? 'ASSIGNMENT_MESSAGE_LOG_NOT_CONFIRMED'
+        : result.reason ||
+          'ASSIGNMENT_MESSAGE_NOT_SENT',
+    };
+  } catch (error: any) {
+    /*
+     * The API may have succeeded before
+     * another part of processing failed.
+     * Check the existing log before
+     * reporting the notification failure.
+     */
+    const savedMessage =
+      await recoverExistingMessage();
+
+    if (savedMessage) {
+      return savedMessage;
+    }
+
+    console.error(
+      `[${automationKey}] Attempt ${attemptId}:`,
+      error?.message || error,
+    );
+
+    return {
+      sent: false,
+      reason: 'ASSIGNMENT_WHATSAPP_SEND_FAILED',
+    };
+  }
 }
 
 async sendMeetingManagerAssignment(
@@ -1308,6 +2084,68 @@ async executeAutomation(
   let components =
     input.components || [];
 
+    if (
+  input.automationKey ===
+  'MEETING_MANAGER_ASSIGNMENT_RESPONSE'
+) {
+  if (
+    templateName !==
+      'meeting_manager_assignment_v2_hi' ||
+    templateLanguage !== 'hi'
+  ) {
+    return {
+      sent: false,
+
+      reason:
+        'INVALID_MEETING_ASSIGNMENT_RESPONSE_TEMPLATE',
+    };
+  }
+
+  const bodyComponent =
+    components.find(
+      (component) =>
+        component.type === 'body',
+    );
+
+  const urlButton =
+    components.find(
+      (component) =>
+        component.type === 'button' &&
+        component.sub_type === 'url' &&
+        String(component.index) === '0',
+    );
+
+  const acceptButton =
+    components.find(
+      (component) =>
+        component.type === 'button' &&
+        component.sub_type === 'quick_reply' &&
+        String(component.index) === '1',
+    );
+
+  const rejectButton =
+    components.find(
+      (component) =>
+        component.type === 'button' &&
+        component.sub_type === 'quick_reply' &&
+        String(component.index) === '2',
+    );
+
+  if (
+    !bodyComponent ||
+    !urlButton ||
+    !acceptButton ||
+    !rejectButton
+  ) {
+    return {
+      sent: false,
+
+      reason:
+        'INVALID_MEETING_ASSIGNMENT_RESPONSE_COMPONENTS',
+    };
+  }
+}
+
     // The Payment Received CTA template already includes ₹
 // before its amount placeholder.
 if (
@@ -1414,6 +2252,26 @@ if (
     sent: false,
     reason:
       'DOCUMENT_TEMPLATE_UNAVAILABLE_OUTSIDE_PRODUCTION_MODE',
+  };
+}
+
+/*
+ * Meeting accountability requires the actual
+ * approved assignment response template.
+ *
+ * Never substitute a generic test template
+ * that does not contain response buttons.
+ */
+if (
+  input.automationKey ===
+    'MEETING_MANAGER_ASSIGNMENT_RESPONSE' &&
+  this.sendMode !== 'PRODUCTION'
+) {
+  return {
+    sent: false,
+
+    reason:
+      'MEETING_ASSIGNMENT_RESPONSE_TEMPLATE_UNAVAILABLE_OUTSIDE_PRODUCTION_MODE',
   };
 }
 
@@ -2416,6 +3274,10 @@ async sendTestTemplateMessage(to: string) {
       }
     }
 
+    const deduplicationKey = params.messageId
+      ? `WHATSAPP_INBOUND:${params.messageId}`
+      : null;
+
     const log = this.messageRepository.create({
       direction: WhatsappMessageDirection.INBOUND,
       recipientType: null,
@@ -2436,7 +3298,7 @@ async sendTestTemplateMessage(to: string) {
       automationKey: null,
       referenceType: null,
       referenceId: null,
-      deduplicationKey: null,
+      deduplicationKey,
       errorCode: null,
       errorMessage: null,
       metaPayload:
@@ -2447,7 +3309,31 @@ async sendTestTemplateMessage(to: string) {
       failedAt: null,
     });
 
-    return this.messageRepository.save(log);
+    try {
+      return await this.messageRepository.save(log);
+    } catch (error: any) {
+      if (
+        error?.code === '23505' &&
+        error?.constraint ===
+          'uq_whatsapp_message_deduplication_key' &&
+        deduplicationKey
+      ) {
+        const existing =
+          await this.messageRepository.findOne({
+            where: {
+              deduplicationKey,
+              direction: WhatsappMessageDirection.INBOUND,
+              metaMessageId: params.messageId,
+            },
+          });
+
+        if (existing) {
+          return existing;
+        }
+      }
+
+      throw error;
+    }
   }
 
   async getCustomerExecutionRatings(query: {
@@ -3042,82 +3928,225 @@ if (processed) {
 }
 }
 
-  async updateMessageStatus(params: {
-    messageId: string;
-    status: string;
-    payload?: Record<string, unknown> | null;
-  }) {
-    if (!params.messageId) {
-      return;
-    }
-
-    const log =
-      await this.messageRepository.findOne({
-        where: {
-          metaMessageId: params.messageId,
-        },
-      });
-
-    if (!log) {
-      console.warn(
-        'WhatsApp status received for unknown message:',
-        params.messageId,
-      );
-      return;
-    }
-
-    const status =
-      String(params.status || '').toLowerCase();
-
-    if (status === 'sent') {
-      log.status = WhatsappMessageStatus.SENT;
-
-      if (!log.sentAt) {
-        log.sentAt = new Date();
-      }
-    }
-
-    if (status === 'delivered') {
-      log.status =
-        WhatsappMessageStatus.DELIVERED;
-      log.deliveredAt = new Date();
-    }
-
-    if (status === 'read') {
-      log.status = WhatsappMessageStatus.READ;
-
-      if (!log.deliveredAt) {
-        log.deliveredAt = new Date();
-      }
-
-      log.readAt = new Date();
-    }
-
-    if (status === 'failed') {
-      log.status = WhatsappMessageStatus.FAILED;
-      log.failedAt = new Date();
-
-      const payload: any = params.payload;
-
-      const error =
-        payload?.errors?.[0] ||
-        payload?.error ||
-        null;
-
-      if (error?.code !== undefined) {
-        log.errorCode = String(error.code);
-      }
-
-      if (error?.message || error?.title) {
-        log.errorMessage =
-          error.message || error.title;
-      }
-    }
-
-    if (params.payload) {
-      log.metaPayload = params.payload;
-    }
-
-    return this.messageRepository.save(log);
+ async updateMessageStatus(params: {
+  messageId: string;
+  status: string;
+  payload?: Record<string, unknown> | null;
+}) {
+  if (!params.messageId) {
+    return;
   }
+
+  const status = String(
+    params.status || '',
+  ).toLowerCase();
+
+  if (
+    ![
+      'sent',
+      'delivered',
+      'read',
+      'failed',
+    ].includes(status)
+  ) {
+    return;
+  }
+
+  return this.messageRepository.manager
+    .transaction(async (tx) => {
+      const repository =
+        tx.getRepository(WhatsappMessage);
+
+      const log =
+        await repository.findOne({
+          where: {
+            metaMessageId:
+              params.messageId,
+
+            direction:
+              WhatsappMessageDirection.OUTBOUND,
+          },
+
+          lock: {
+            mode: 'pessimistic_write',
+          },
+        });
+
+      if (!log) {
+        console.warn(
+          'WhatsApp status received for unknown message:',
+          params.messageId,
+        );
+
+        return;
+      }
+
+      const rawTimestamp =
+        Number(
+          params.payload?.timestamp || 0,
+        );
+
+      const eventAt =
+        Number.isFinite(rawTimestamp) &&
+        rawTimestamp > 0 &&
+        rawTimestamp * 1000 <=
+          Date.now() + 60000
+          ? new Date(rawTimestamp * 1000)
+          : new Date();
+
+      const earliestDate = (
+        existing: Date | null,
+        incoming: Date,
+      ): Date => {
+        if (!existing) {
+          return incoming;
+        }
+
+        return new Date(existing).getTime() <=
+          incoming.getTime()
+          ? existing
+          : incoming;
+      };
+
+      let updatePayload = false;
+
+      /*
+       * SENT
+       *
+       * Never downgrade a delivered,
+       * read or failed message.
+       */
+      if (status === 'sent') {
+        log.sentAt = earliestDate(
+          log.sentAt,
+          eventAt,
+        );
+
+        if (
+          log.status ===
+            WhatsappMessageStatus.PENDING ||
+          log.status ===
+            WhatsappMessageStatus.SENT
+        ) {
+          log.status =
+            WhatsappMessageStatus.SENT;
+
+          updatePayload = true;
+        }
+      }
+
+      /*
+       * DELIVERED
+       *
+       * Preserve READ status and the
+       * earliest known delivery timestamp.
+       */
+      if (status === 'delivered') {
+        log.deliveredAt = earliestDate(
+          log.deliveredAt,
+          eventAt,
+        );
+
+        if (
+          log.status !==
+          WhatsappMessageStatus.READ
+        ) {
+          log.status =
+            WhatsappMessageStatus.DELIVERED;
+
+          updatePayload = true;
+        }
+
+        log.errorCode = null;
+        log.errorMessage = null;
+      }
+
+      /*
+       * READ
+       *
+       * Reading a message also confirms
+       * that it was delivered.
+       */
+      if (status === 'read') {
+        log.status =
+          WhatsappMessageStatus.READ;
+
+        log.deliveredAt = earliestDate(
+          log.deliveredAt,
+          eventAt,
+        );
+
+        log.readAt = earliestDate(
+          log.readAt,
+          eventAt,
+        );
+
+        log.errorCode = null;
+        log.errorMessage = null;
+
+        updatePayload = true;
+      }
+
+      /*
+       * FAILED
+       *
+       * Never overwrite confirmed
+       * delivery or read evidence.
+       */
+      if (status === 'failed') {
+        if (
+          log.status ===
+            WhatsappMessageStatus.DELIVERED ||
+          log.status ===
+            WhatsappMessageStatus.READ ||
+          log.deliveredAt ||
+          log.readAt
+        ) {
+          return log;
+        }
+
+        log.status =
+          WhatsappMessageStatus.FAILED;
+
+        log.failedAt = earliestDate(
+          log.failedAt,
+          eventAt,
+        );
+
+        const payload: any =
+          params.payload;
+
+        const error =
+          payload?.errors?.[0] ||
+          payload?.error ||
+          null;
+
+        if (error?.code !== undefined) {
+          log.errorCode =
+            String(error.code);
+        }
+
+        if (
+          error?.message ||
+          error?.title
+        ) {
+          log.errorMessage =
+            error.message ||
+            error.title;
+        }
+
+        updatePayload = true;
+      }
+
+      if (
+        updatePayload &&
+        params.payload
+      ) {
+        log.metaPayload =
+          params.payload;
+      }
+
+      return repository.save(log);
+    });
+}
 }

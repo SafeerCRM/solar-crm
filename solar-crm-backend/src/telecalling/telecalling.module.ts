@@ -13,12 +13,14 @@ import { Meeting } from '../meeting/meeting.entity';
 import { LeadsModule } from '../leads/leads.module';
 import { WhatsappModule } from '../whatsapp/whatsapp.module';
 import { PushNotificationModule } from '../push-notification/push-notification.module';
+import { MeetingAccountabilityModule } from '../meeting-accountability/meeting-accountability.module';
 
 @Module({
   imports: [
     LeadsModule,
     WhatsappModule,
     PushNotificationModule,
+    MeetingAccountabilityModule,
     TypeOrmModule.forFeature([
       CallLog,
       Meeting,

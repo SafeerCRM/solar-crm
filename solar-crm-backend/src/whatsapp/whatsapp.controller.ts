@@ -23,12 +23,18 @@ import { WhatsappService } from './whatsapp.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
+import {
+  MeetingAssignmentWhatsappResponseService,
+} from '../meeting-accountability/meeting-assignment-whatsapp-response.service';
 
 @Controller('webhooks/whatsapp')
 export class WhatsappController {
   constructor(
-    private readonly whatsappService: WhatsappService,
-  ) {}
+  private readonly whatsappService: WhatsappService,
+
+  private readonly meetingAssignmentWhatsappResponseService:
+    MeetingAssignmentWhatsappResponseService,
+) {}
 
     @Get('automation-management/rollout-check')
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -202,6 +208,10 @@ async getAutomationManagementAuditHistory(
     const expectedToken =
       process.env.WHATSAPP_VERIFY_TOKEN;
 
+    if (!expectedToken || !expectedToken.trim()) {
+      return res.sendStatus(403);
+    }
+
     if (
       mode === 'subscribe' &&
       verifyToken === expectedToken
@@ -372,6 +382,16 @@ try {
 } catch (error) {
   console.error(
     'WhatsApp customer execution rating processing failed:',
+    error,
+  );
+}
+
+try {
+  await this.meetingAssignmentWhatsappResponseService
+    .handleIncomingMessage(message);
+} catch (error) {
+  console.error(
+    'WhatsApp meeting assignment response processing failed:',
     error,
   );
 }

@@ -1,4 +1,7 @@
-import { Module } from '@nestjs/common';
+import {
+  Module,
+  forwardRef,
+} from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { WhatsappController } from './whatsapp.controller';
@@ -10,9 +13,13 @@ import { ProjectCustomerConfirmation } from '../project/project-customer-confirm
 import { ProjectCustomerConfirmationHistory } from '../project/project-customer-confirmation-history.entity';
 import { ProjectExecutionActivity } from '../project/project-execution-activity.entity';
 import { User } from '../users/user.entity';
+import {
+  MeetingAccountabilityModule,
+} from '../meeting-accountability/meeting-accountability.module';
 
 @Module({
   imports: [
+    forwardRef(() => MeetingAccountabilityModule),
     TypeOrmModule.forFeature([
   WhatsappMessage,
   WhatsappAutomation,

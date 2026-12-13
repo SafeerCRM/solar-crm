@@ -17,6 +17,10 @@ import {
   MeetingFollowupReminderService,
 } from './meeting-followup-reminder.service';
 
+import {
+  MeetingAccountabilityModule,
+} from '../meeting-accountability/meeting-accountability.module';
+
 @Module({
   imports: [
     TypeOrmModule.forFeature([
@@ -25,6 +29,7 @@ import {
       Meeting,
     ]),
     PushNotificationModule,
+    MeetingAccountabilityModule,
   ],
   controllers: [
     FollowupController,

@@ -7,6 +7,7 @@ import PDFDocument = require('pdfkit');
 import type { Response } from 'express';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, ILike } from 'typeorm';
+import { EntityManager } from 'typeorm';
 import { StaffMember } from './staff-member.entity';
 import { StaffDocument } from './staff-document.entity';
 import { StaffAsset } from './staff-asset.entity';
@@ -77,6 +78,13 @@ import {
 import {
   SolarMitraNetworkService,
 } from '../solar-mitra/solar-mitra-network.service';
+import {
+  lockStaffPayrollPenaltyOperations,
+} from './staff-payroll-penalty-lock';
+import {
+  MeetingAccountabilityPenalty,
+  MeetingAccountabilityPenaltyStatus,
+} from '../meeting-accountability/meeting-accountability-penalty.entity';
 
 @Injectable()
 export class StaffService {
@@ -4593,12 +4601,104 @@ private calculateMonthDays(payrollMonth: string) {
   return new Date(year, month, 0).getDate();
 }
 
+private async assertMeetingPenaltiesReadyForPayroll(
+  manager: EntityManager,
+  staff: StaffMember,
+  payrollMonth: string,
+): Promise<void> {
+  const qb = manager
+    .getRepository(
+      MeetingAccountabilityPenalty,
+    )
+    .createQueryBuilder('penalty')
+    .where(
+      'penalty.status = :status',
+      {
+        status:
+          MeetingAccountabilityPenaltyStatus
+            .PENDING_LINKAGE,
+      },
+    )
+    .andWhere(
+      'penalty."payrollMonth" = :payrollMonth',
+      {
+        payrollMonth,
+      },
+    )
+    .andWhere(
+      'penalty."staffPenaltyId" IS NULL',
+    )
+    .andWhere(
+      'penalty."effectiveAmount" > 0',
+    )
+    .andWhere(
+      `penalty."evidenceSnapshot"
+        ->> 'payrollIntegrationEnabled' = 'true'`,
+    );
+
+  const linkedUserId = Number(
+    staff.linkedUserId || 0,
+  );
+
+  if (
+    Number.isSafeInteger(linkedUserId) &&
+    linkedUserId > 0
+  ) {
+    qb.andWhere(
+      `(
+        penalty."managerStaffId" = :staffId
+        OR
+        penalty."managerUserId" = :linkedUserId
+      )`,
+      {
+        staffId: staff.id,
+        linkedUserId,
+      },
+    );
+  } else {
+    qb.andWhere(
+      'penalty."managerStaffId" = :staffId',
+      {
+        staffId: staff.id,
+      },
+    );
+  }
+
+  const pendingPenalties =
+    await qb
+      .orderBy(
+        'penalty.id',
+        'ASC',
+      )
+      .getMany();
+
+  if (pendingPenalties.length === 0) {
+    return;
+  }
+
+  const penaltyIds =
+    pendingPenalties
+      .slice(0, 10)
+      .map(
+        (penalty) => `#${penalty.id}`,
+      )
+      .join(', ');
+
+  throw new BadRequestException(
+    `${pendingPenalties.length} Meeting Accountability penalty incident(s) are awaiting financial linkage for this employee and month. Resolve or waive these incidents before generating payroll. Penalty IDs: ${penaltyIds}`,
+  );
+}
+
 private async getPayrollPenaltyCases(
   staffId: number,
   payrollMonth: string,
+  manager?: EntityManager,
 ) {
+  const penaltyRepository = manager
+    ? manager.getRepository(StaffPenalty)
+    : this.staffPenaltyRepository;
   const pending =
-    await this.staffPenaltyRepository.find({
+  await penaltyRepository.find({
       where: {
         staffId: Number(staffId),
         payrollMonth:
@@ -4621,7 +4721,7 @@ private async getPayrollPenaltyCases(
   }
 
   const approved =
-    await this.staffPenaltyRepository.find({
+  await penaltyRepository.find({
       where: {
         staffId: Number(staffId),
         payrollMonth:
@@ -5131,6 +5231,12 @@ const incentiveAmount =
     await this.solarMitraNetworkService
       .lockNetworkFinancialOperations(manager);
 
+          await lockStaffPayrollPenaltyOperations(
+      manager,
+      Number(staff.id),
+      String(body.payrollMonth),
+    );
+
     /*
      * Recheck payroll duplication inside
      * the financial transaction.
@@ -5147,16 +5253,62 @@ const incentiveAmount =
         },
       );
 
-    if (existingPayroll) {
-      throw new BadRequestException(
-        'Payroll already exists for this staff and month',
-      );
-    }
+   if (existingPayroll) {
+  throw new BadRequestException(
+    'Payroll already exists for this staff and month',
+  );
+}
 
-    const savedPayroll =
-      await manager.save(
-        payroll,
-      );
+/*
+ * Revalidate penalty cases after acquiring
+ * the shared payroll penalty lock.
+ *
+ * If penalties changed during calculation,
+ * do not generate payroll using stale data.
+ */
+
+await this.assertMeetingPenaltiesReadyForPayroll(
+  manager,
+  staff,
+  String(body.payrollMonth),
+);
+
+const latestPenaltyResult =
+  await this.getPayrollPenaltyCases(
+    staff.id,
+    body.payrollMonth,
+    manager,
+  );
+
+const normalizePenaltySnapshot = (
+  snapshot: typeof penaltyResult.snapshot,
+) =>
+  JSON.stringify(
+    [...snapshot].sort(
+      (a, b) => Number(a.id) - Number(b.id),
+    ),
+  );
+
+if (
+  latestPenaltyResult.totalAmount !==
+    penaltyResult.totalAmount ||
+
+  normalizePenaltySnapshot(
+    latestPenaltyResult.snapshot,
+  ) !==
+    normalizePenaltySnapshot(
+      penaltyResult.snapshot,
+    )
+) {
+  throw new BadRequestException(
+    'Staff penalty cases changed during payroll calculation. Please generate payroll again.',
+  );
+}
+
+const savedPayroll =
+  await manager.save(
+    payroll,
+  );
 
     const solarMitraIncentives =
       await this.solarMitraNetworkService
@@ -5252,30 +5404,31 @@ netTotalIncentive:
     await manager.save(savedPayroll);
 
       if (
-        penaltyResult.approved
-          .length > 0
-      ) {
-        const appliedAt =
-          new Date();
+  latestPenaltyResult.approved
+    .length > 0
+) {
+  const appliedAt =
+    new Date();
 
-        for (
-          const penalty of
-          penaltyResult.approved
-        ) {
-          penalty.status =
-            StaffPenaltyStatus.APPLIED_TO_PAYROLL;
+  for (
+    const penalty of
+    latestPenaltyResult.approved
+  ) {
+    penalty.status =
+      StaffPenaltyStatus.APPLIED_TO_PAYROLL;
 
-          penalty.payrollId =
-            savedPayroll.id;
+    penalty.payrollId =
+      savedPayroll.id;
 
-          penalty.appliedToPayrollAt =
-            appliedAt;
-        }
+    penalty.appliedToPayrollAt =
+      appliedAt;
+  }
 
-        await manager.save(
-          penaltyResult.approved,
-        );
-      }
+  // Persist sequentially on the same transaction connection.
+  for (const penalty of latestPenaltyResult.approved) {
+    await manager.save(penalty);
+  }
+}
 
       return savedPayroll;
     },
@@ -10226,9 +10379,86 @@ status:
       isHidden: false,
     });
 
-  return this.staffPenaltyRepository.save(
-    penalty,
+  return this.staffPenaltyRepository
+  .manager.transaction(
+    async (manager) => {
+      await lockStaffPayrollPenaltyOperations(
+        manager,
+        Number(penalty.staffId),
+        String(penalty.payrollMonth),
+      );
+
+      return manager.save(
+        penalty,
+      );
+    },
   );
+}
+
+private async withLockedStaffPenalty(
+  id: number,
+  operation: (
+    penalty: StaffPenalty,
+    manager: EntityManager,
+  ) => Promise<StaffPenalty>,
+): Promise<StaffPenalty> {
+  return this.staffPenaltyRepository
+    .manager.transaction(
+      async (manager) => {
+        const repo =
+          manager.getRepository(
+            StaffPenalty,
+          );
+
+        const existing =
+          await repo.findOne({
+            where: { id },
+          });
+
+        if (!existing) {
+          throw new NotFoundException(
+            'Staff penalty not found',
+          );
+        }
+
+        await lockStaffPayrollPenaltyOperations(
+          manager,
+          Number(existing.staffId),
+          String(existing.payrollMonth),
+        );
+
+        const penalty =
+          await repo.findOne({
+            where: { id },
+
+            lock: {
+              mode: 'pessimistic_write',
+            },
+          });
+
+        if (!penalty) {
+          throw new NotFoundException(
+            'Staff penalty not found',
+          );
+        }
+
+        if (
+          penalty.staffId !==
+            existing.staffId ||
+          penalty.payrollMonth !==
+            existing.payrollMonth
+        ) {
+          throw new BadRequestException(
+            'Penalty details changed. Please retry.',
+          );
+        }
+
+        return operation(
+          penalty,
+          manager,
+        );
+      },
+    );
 }
 
 async reviewStaffPenalty(
@@ -10236,18 +10466,9 @@ async reviewStaffPenalty(
   body: any,
   user: any,
 ) {
-  const penalty =
-    await this.staffPenaltyRepository.findOne({
-      where: {
-        id,
-      },
-    });
-
-  if (!penalty) {
-    throw new NotFoundException(
-      'Staff penalty not found',
-    );
-  }
+  return this.withLockedStaffPenalty(
+    id,
+    async (penalty, manager) => {
 
   if (penalty.isHidden) {
     throw new BadRequestException(
@@ -10361,8 +10582,10 @@ async reviewStaffPenalty(
   penalty.reviewRemarks =
     reviewRemarks;
 
-  return this.staffPenaltyRepository.save(
-    penalty,
+        return manager.save(
+        penalty,
+      );
+    },
   );
 }
 
@@ -10371,18 +10594,9 @@ async cancelStaffPenalty(
   body: any,
   user: any,
 ) {
-  const penalty =
-    await this.staffPenaltyRepository.findOne({
-      where: {
-        id,
-      },
-    });
-
-  if (!penalty) {
-    throw new NotFoundException(
-      'Staff penalty not found',
-    );
-  }
+  return this.withLockedStaffPenalty(
+    id,
+    async (penalty, manager) => {
 
   if (penalty.isHidden) {
     throw new BadRequestException(
@@ -10444,8 +10658,10 @@ async cancelStaffPenalty(
   penalty.reviewRemarks =
     `Cancelled: ${reason}`;
 
-  return this.staffPenaltyRepository.save(
-    penalty,
+        return manager.save(
+        penalty,
+      );
+    },
   );
 }
 
@@ -10454,18 +10670,9 @@ async hideStaffPenalty(
   body: any,
   user: any,
 ) {
-  const penalty =
-    await this.staffPenaltyRepository.findOne({
-      where: {
-        id,
-      },
-    });
-
-  if (!penalty) {
-    throw new NotFoundException(
-      'Staff penalty not found',
-    );
-  }
+  return this.withLockedStaffPenalty(
+    id,
+    async (penalty, manager) => {
 
   if (
     penalty.status ===
@@ -10492,8 +10699,10 @@ async hideStaffPenalty(
       body?.reason || '',
     );
 
-  return this.staffPenaltyRepository.save(
-    penalty,
+        return manager.save(
+        penalty,
+      );
+    },
   );
 }
 
@@ -10502,37 +10711,29 @@ async restoreStaffPenalty(
   body: any,
   user: any,
 ) {
-  const penalty =
-    await this.staffPenaltyRepository.findOne({
-      where: {
-        id,
-      },
-    });
+  return this.withLockedStaffPenalty(
+    id,
+    async (penalty, manager) => {
+      penalty.isHidden = false;
 
-  if (!penalty) {
-    throw new NotFoundException(
-      'Staff penalty not found',
-    );
-  }
+      penalty.restoredAt =
+        new Date();
 
-  penalty.isHidden = false;
+      penalty.restoredBy =
+        user?.id || null;
 
-  penalty.restoredAt =
-    new Date();
+      penalty.restoredByName =
+        user?.name || '';
 
-  penalty.restoredBy =
-    user?.id || null;
+      penalty.restoreReason =
+        String(
+          body?.reason || '',
+        );
 
-  penalty.restoredByName =
-    user?.name || '';
-
-  penalty.restoreReason =
-    String(
-      body?.reason || '',
-    );
-
-  return this.staffPenaltyRepository.save(
-    penalty,
+      return manager.save(
+        penalty,
+      );
+    },
   );
 }
 

@@ -2,6 +2,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
@@ -15,9 +16,19 @@ import { FollowUp, FollowUpStatus } from './follow-up.entity';
 import { Lead } from '../leads/lead.entity';
 import { Meeting } from '../meeting/meeting.entity';
 import { UserRole } from '../users/user.entity';
+import {
+  MeetingAssignmentService,
+} from '../meeting-accountability/meeting-assignment.service';
+import {
+  MeetingActivityEventService,
+} from '../meeting-accountability/meeting-activity-event.service';
 
 @Injectable()
 export class FollowupService {
+
+  private readonly accountabilityLogger =
+  new Logger('MeetingFollowupAccountability');
+
     constructor(
     @InjectRepository(FollowUp)
     private readonly followUpRepository: Repository<FollowUp>,
@@ -27,7 +38,117 @@ export class FollowupService {
 
         @InjectRepository(Meeting)
     private readonly meetingRepository: Repository<Meeting>,
+
+    private readonly meetingAssignmentService:
+  MeetingAssignmentService,
+
+  private readonly meetingActivityEventService:
+  MeetingActivityEventService,
   ) {}
+
+  private async saveFollowupWithActivityEvidence(
+  followUp: FollowUp,
+  activityType: string | null,
+  user: any,
+): Promise<FollowUp> {
+  const meetingId = Number(
+    followUp.meetingId || 0,
+  );
+
+  if (
+    !activityType ||
+    !Number.isSafeInteger(meetingId) ||
+    meetingId <= 0 ||
+    !this.isMeetingManager(user)
+  ) {
+    return this.followUpRepository.save(
+      followUp,
+    );
+  }
+
+  return this.followUpRepository.manager
+    .transaction(async (tx) => {
+      const trackingEnabled =
+        await this.meetingActivityEventService
+          .lockActivityConfiguration(tx);
+
+      if (trackingEnabled) {
+        await this.meetingActivityEventService
+          .lockMeetingActivityGroup(
+            tx,
+            meetingId,
+          );
+      }
+
+      const saved =
+        await tx
+          .getRepository(FollowUp)
+          .save(followUp);
+
+      if (trackingEnabled) {
+        await this.meetingActivityEventService
+          .recordEvent(
+            tx,
+            {
+              meetingId,
+
+              activityType,
+
+              referenceType: 'FOLLOWUP',
+
+              referenceId: saved.id,
+            },
+            user,
+          );
+      }
+
+      return saved;
+    });
+}
+
+  private async recordMeetingFollowupActivity(
+  followUp: FollowUp,
+  activityType: string,
+  user: any,
+): Promise<void> {
+  const meetingId = Number(
+    followUp.meetingId || 0,
+  );
+
+  if (
+    !Number.isSafeInteger(meetingId) ||
+    meetingId <= 0 ||
+    !this.isMeetingManager(user)
+  ) {
+    return;
+  }
+
+  try {
+    await this.meetingAssignmentService
+      .recordMeetingActivity(
+        {
+          meetingId,
+
+          activityType,
+
+          referenceType: 'FOLLOWUP',
+
+          referenceId: followUp.id,
+
+          activityAt: new Date(),
+        },
+        user,
+      );
+  } catch (error: unknown) {
+    this.accountabilityLogger.error(
+      `Followup ${followUp.id} activity recording failed: ${
+        error instanceof Error
+          ? error.message
+          : String(error)
+      }`,
+    );
+  }
+}
 
   private getRoles(user: any): string[] {
     if (Array.isArray(user?.roles)) {
@@ -470,8 +591,25 @@ const sourceModule = String(data.sourceModule || 'FOLLOWUP').toUpperCase();
     cleanData.assignedTo = data.assignedTo;
   }
 
-  const followUp = this.followUpRepository.create(cleanData);
-  return this.followUpRepository.save(followUp);
+  const followUp =
+  this.followUpRepository.create(cleanData);
+
+const savedFollowUp =
+  await this.saveFollowupWithActivityEvidence(
+    followUp,
+
+    'MEETING_FOLLOWUP_CREATED',
+
+    user,
+  );
+
+await this.recordMeetingFollowupActivity(
+  savedFollowUp,
+  'MEETING_FOLLOWUP_CREATED',
+  user,
+);
+
+return savedFollowUp;
 }
 
 private async attachMeetingRatings(
@@ -979,6 +1117,15 @@ const qb = this.followUpRepository
   async update(id: number, data: Partial<FollowUp>, user: any) {
     const followUp = await this.getAccessibleFollowUp(id, user);
 
+    const previousNote =
+  String(followUp.note || '').trim();
+
+const previousFollowupDate =
+  new Date(followUp.followUpDate).getTime();
+
+const previousFollowupStatus =
+  followUp.status;
+
 if (!this.canManageFollowups(user)) {
   throw new ForbiddenException(
     'You have read-only access to this follow-up',
@@ -1019,7 +1166,46 @@ if (data.note !== undefined) {
       delete data.assignedTo;
     }
 
-        const updatedFollowUp = await this.followUpRepository.save(followUp);
+  const followupActivityChanged =
+  previousNote !==
+    String(followUp.note || '').trim() ||
+
+  previousFollowupDate !==
+    new Date(
+      followUp.followUpDate,
+    ).getTime() ||
+
+  previousFollowupStatus !==
+    followUp.status;
+
+const activityType =
+  !followupActivityChanged
+    ? null
+    : followUp.status ===
+        FollowUpStatus.COMPLETED &&
+      previousFollowupStatus !==
+        FollowUpStatus.COMPLETED
+      ? 'MEETING_FOLLOWUP_COMPLETED'
+      : 'MEETING_FOLLOWUP_UPDATED';
+
+const updatedFollowUp =
+  await this.saveFollowupWithActivityEvidence(
+    followUp,
+
+    activityType,
+
+    user,
+  );
+
+if (activityType) {
+  await this.recordMeetingFollowupActivity(
+    updatedFollowUp,
+
+    activityType,
+
+    user,
+  );
+}
 
     if (data.followUpDate !== undefined) {
       await this.leadRepository
@@ -1042,6 +1228,10 @@ if (!this.canManageFollowups(user)) {
   );
 }
 
+const wasAlreadyCompleted =
+  followUp.status ===
+  FollowUpStatus.COMPLETED;
+
     if (followUp.status !== FollowUpStatus.COMPLETED) {
       followUp.completedBy = Number(user.id);
       followUp.completedAt = new Date();
@@ -1049,7 +1239,26 @@ if (!this.canManageFollowups(user)) {
 
     followUp.status = FollowUpStatus.COMPLETED;
 
-    return this.followUpRepository.save(followUp);
+   const savedFollowUp =
+  await this.saveFollowupWithActivityEvidence(
+    followUp,
+
+    wasAlreadyCompleted
+      ? null
+      : 'MEETING_FOLLOWUP_COMPLETED',
+
+    user,
+  );
+
+if (!wasAlreadyCompleted) {
+  await this.recordMeetingFollowupActivity(
+    savedFollowUp,
+    'MEETING_FOLLOWUP_COMPLETED',
+    user,
+  );
+}
+
+return savedFollowUp;
   }
 
     async assignFiltered(

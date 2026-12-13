@@ -76,6 +76,11 @@ export default function TelecallingContactDetailPage() {
 const [selectedLeadManagerId, setSelectedLeadManagerId] = useState('');
 const [leadRating, setLeadRating] = useState('');
 const [meetingRating, setMeetingRating] = useState('');
+const [meetingAppointmentDate, setMeetingAppointmentDate] =
+  useState('');
+
+const [meetingAppointmentTime, setMeetingAppointmentTime] =
+  useState('');
 const [leadPotential, setLeadPotential] = useState('50'); // default MEDIUM
  const [assigningAssistant, setAssigningAssistant] = useState(false);
 
@@ -935,6 +940,76 @@ if (!leadConvertNote.trim()) {
       </select>
     </div>
 
+    <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4">
+  <p className="mb-1 text-sm font-semibold text-gray-800">
+    Customer Appointment
+  </p>
+
+  <p className="mb-3 text-xs text-gray-600">
+    Enter the actual appointment agreed with the customer.
+    Required for new meetings.
+  </p>
+
+ <LocalizationProvider dateAdapter={AdapterDayjs}>
+  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+    <DatePicker
+      label="Meeting Date"
+      format="DD/MM/YYYY"
+      value={
+        meetingAppointmentDate
+          ? dayjs(meetingAppointmentDate)
+          : null
+      }
+      onChange={(newDate: Dayjs | null) => {
+        setMeetingAppointmentDate(
+          newDate && newDate.isValid()
+            ? newDate.format('YYYY-MM-DD')
+            : '',
+        );
+      }}
+      slotProps={{
+        textField: {
+          fullWidth: true,
+          size: 'small',
+        },
+      }}
+    />
+
+    <MobileTimePicker
+      label="Meeting Time (IST)"
+      value={
+        meetingAppointmentTime
+          ? dayjs(
+              `2000-01-01T${meetingAppointmentTime}:00`,
+            )
+          : null
+      }
+      onChange={(newTime: Dayjs | null) => {
+        setMeetingAppointmentTime(
+          newTime && newTime.isValid()
+            ? newTime.format('HH:mm')
+            : '',
+        );
+      }}
+      ampm
+      ampmInClock
+      slotProps={{
+        textField: {
+          fullWidth: true,
+          size: 'small',
+        },
+      }}
+    />
+  </div>
+</LocalizationProvider>
+
+  <p className="mt-3 text-xs text-gray-500">
+    If a meeting already exists for this customer,
+    its existing appointment will be preserved.
+    Use the Meetings page to reschedule it.
+  </p>
+</div>
+
     <textarea
   value={meetingConvertNote}
   onChange={(e) => setMeetingConvertNote(e.target.value)}
@@ -975,28 +1050,71 @@ if (!meetingConvertNote.trim()) {
   setMessage('Please enter note before converting contact to meeting');
   return;
 }
-            try {
-                            await axios.post(
-                `${backendUrl}/telecalling/contacts/${id}/convert-to-meeting`,
-                {
-                  meetingManagerId: Number(selectedMeetingManagerId),
-                  note: meetingConvertNote.trim(),
-                  meetingRating: meetingRating
-                    ? Number(meetingRating)
-                    : null,
-                },
-                { headers: getAuthHeaders() }
-              );
 
-              setFlashMessage('Converted to meeting successfully');
-              setMeetingSlider(0);
-              setPendingMeetingSave(false);
-              setMeetingConvertNote('');
-              setMeetingRating('');
-              fetchHistory();
-            } catch (err: any) {
-              setMessage('Failed to convert to meeting');
-            }
+if (
+  Boolean(meetingAppointmentDate) !==
+  Boolean(meetingAppointmentTime)
+) {
+  setMessage(
+    'Please enter both meeting appointment date and time',
+  );
+  return;
+}
+
+let scheduledAt: string | undefined;
+
+if (meetingAppointmentDate && meetingAppointmentTime) {
+  const appointment = new Date(
+    `${meetingAppointmentDate}T${meetingAppointmentTime}:00+05:30`,
+  );
+
+  if (Number.isNaN(appointment.getTime())) {
+    setMessage('Please enter a valid meeting appointment');
+    return;
+  }
+
+  scheduledAt = appointment.toISOString();
+}
+            try {
+                const conversionResponse = await axios.post(
+  `${backendUrl}/telecalling/contacts/${id}/convert-to-meeting`,
+  {
+    meetingManagerId: Number(selectedMeetingManagerId),
+    note: meetingConvertNote.trim(),
+    meetingRating: meetingRating
+      ? Number(meetingRating)
+      : null,
+    scheduledAt,
+  },
+  { headers: getAuthHeaders() }
+);
+
+            setMessage('');
+
+setFlashMessage(
+  conversionResponse.data?.message ||
+    'Converted to meeting successfully',
+);
+
+setMeetingSlider(0);
+setPendingMeetingSave(false);
+setMeetingConvertNote('');
+setMeetingRating('');
+setMeetingAppointmentDate('');
+setMeetingAppointmentTime('');
+
+fetchHistory();
+          } catch (err: any) {
+  const errorMessage = err?.response?.data?.message;
+
+  setMessage(
+    Array.isArray(errorMessage)
+      ? errorMessage.join(', ')
+      : typeof errorMessage === 'string'
+        ? errorMessage
+        : 'Failed to convert to meeting',
+  );
+}
           }}
           className="rounded bg-green-600 px-4 py-2 text-white"
         >

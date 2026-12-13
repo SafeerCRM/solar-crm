@@ -5,6 +5,7 @@ import {
   NotFoundException,
   Inject,
   forwardRef,
+  Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
@@ -39,9 +40,23 @@ import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { StaffMember } from '../staff/staff-member.entity';
 import { Cron } from '@nestjs/schedule';
 import { StaffPushNotificationService } from '../push-notification/staff-push-notification.service';
+import {
+  MeetingAssignmentService,
+} from '../meeting-accountability/meeting-assignment.service';
+
+import {
+  MeetingActivityEventService,
+} from '../meeting-accountability/meeting-activity-event.service';
+
+import {
+  MeetingAssignmentNotificationService,
+} from '../meeting-accountability/meeting-assignment-notification.service';
 
 @Injectable()
 export class MeetingService {
+
+  private readonly accountabilityLogger =
+  new Logger('MeetingAccountability');
 
   private createMeetingContactToken(meeting: Meeting): string {
   const secret = process.env.MEETING_CONTACT_LINK_SECRET;
@@ -243,6 +258,16 @@ private readonly solarMitraReferralRepository:
 
   private readonly staffPushNotificationService:
   StaffPushNotificationService,
+
+  @Inject(forwardRef(() => MeetingAssignmentService))
+private readonly meetingAssignmentService:
+  MeetingAssignmentService,
+
+  private readonly meetingActivityEventService:
+  MeetingActivityEventService,
+
+  private readonly meetingAssignmentNotificationService:
+  MeetingAssignmentNotificationService,
 ) {}
 
   private getRoles(user: any): string[] {
@@ -717,6 +742,202 @@ if (this.isBroadMeetingAccessRole(user)) {
     return meeting;
   }
 
+  private async applyAutomaticMeetingAssignment(
+  meeting: Meeting,
+  user: any,
+  assignmentSource: string,
+): Promise<{
+  handled: boolean;
+  meeting: Meeting;
+}> {
+  if (
+    meeting.meetingCategory !==
+      MeetingCategory.COMPANY_MEETING ||
+
+    meeting.status !==
+      MeetingStatus.SCHEDULED ||
+
+    !!meeting.solarStoreId ||
+
+    !!meeting.convertToProject
+  ) {
+    return {
+      handled: false,
+      meeting,
+    };
+  }
+
+  const result =
+    await this.meetingAssignmentService
+      .startAssignmentCycle(
+        meeting.id,
+
+        user,
+
+        {
+          assignmentSource,
+        },
+      );
+
+  if (!result.handled) {
+    return {
+      handled: false,
+      meeting,
+    };
+  }
+
+  const updatedMeeting =
+    await this.meetingRepository
+      .findOneOrFail({
+        where: {
+          id: meeting.id,
+        },
+      });
+
+  if (
+    'notificationRequired' in result &&
+    result.notificationRequired &&
+    'attempt' in result &&
+    result.attempt
+  ) {
+    try {
+      await this.meetingAssignmentNotificationService
+        .notifyAssignment(
+          result.attempt.id,
+        );
+    } catch (error: unknown) {
+      this.accountabilityLogger.error(
+        `Assignment ${result.attempt.id} notification failed: ${
+          error instanceof Error
+            ? error.message
+            : String(error)
+        }`,
+      );
+    }
+  }
+
+  return {
+    handled: true,
+
+    meeting: updatedMeeting,
+  };
+}
+
+  private async recordSavedMeetingActivity(
+  meeting: Meeting,
+  activityType: string,
+  user: any,
+): Promise<void> {
+  if (
+    Number(meeting.assignedTo) !==
+    this.getCurrentUserId(user)
+  ) {
+    return;
+  }
+
+  try {
+    await this.meetingAssignmentService
+      .recordMeetingActivity(
+        {
+          meetingId: meeting.id,
+
+          activityType,
+
+          referenceType: 'MEETING',
+
+          referenceId: meeting.id,
+
+          activityAt: new Date(),
+        },
+        user,
+      );
+  } catch (error: unknown) {
+    this.accountabilityLogger.error(
+      `Meeting ${meeting.id} activity recording failed: ${
+        error instanceof Error
+          ? error.message
+          : String(error)
+      }`,
+    );
+  }
+}
+
+private getMeetingActivityType(
+  previous: Meeting,
+  current: Meeting,
+): string | null {
+  if (
+    Number(previous.assignedTo) !==
+    Number(current.assignedTo)
+  ) {
+    return null;
+  }
+
+  if (
+    previous.status !== current.status
+  ) {
+    return `MEETING_STATUS_${current.status}`;
+  }
+
+  if (
+    new Date(previous.scheduledAt).getTime() !==
+    new Date(current.scheduledAt).getTime()
+  ) {
+    return 'MEETING_RESCHEDULED';
+  }
+
+  if (
+    String(previous.gpsPhotoUrl || '') !==
+      String(current.gpsPhotoUrl || '') &&
+    current.gpsPhotoUrl
+  ) {
+    return 'MEETING_GPS_PHOTO_ADDED';
+  }
+
+  if (
+    String(previous.audioUrl || '') !==
+      String(current.audioUrl || '') &&
+    current.audioUrl
+  ) {
+    return 'MEETING_AUDIO_ADDED';
+  }
+
+  const fields = [
+    'notes',
+    'reason',
+    'outcome',
+    'nextAction',
+    'managerRemarks',
+    'siteObservation',
+    'customerName',
+    'mobile',
+    'address',
+    'gpsAddress',
+    'gpsLatitude',
+    'gpsLongitude',
+    'meetingType',
+    'panelGivenToCustomerKw',
+    'panelOffered',
+    'inverterCapacityKw',
+    'inverterOffered',
+    'structureKw',
+    'structureOffered',
+    'proposedSystemKw',
+    'meetingCount',
+    'convertToProject',
+  ] as const;
+
+  const hasChanged = fields.some(
+    (field) =>
+      String(previous[field] ?? '').trim() !==
+      String(current[field] ?? '').trim(),
+  );
+
+  return hasChanged
+    ? 'MEETING_DETAILS_UPDATED'
+    : null;
+}
+
   private async buildMeetingVersion(
     baseMeeting: Meeting,
     updates: Partial<Meeting>,
@@ -829,7 +1050,171 @@ proposedSystemKw:
       meetingGroupId: baseMeeting.meetingGroupId || baseMeeting.id,
     });
 
-    return this.meetingRepository.save(version);
+    const expectedActivityType =
+  this.getMeetingActivityType(
+    baseMeeting,
+    version,
+  );
+
+const shouldTrackActivity =
+  !!expectedActivityType &&
+  Number(version.assignedTo) ===
+    currentUserId;
+
+    const shouldSynchronizeAssignment =
+  baseMeeting.meetingCategory ===
+    MeetingCategory.COMPANY_MEETING &&
+
+  !baseMeeting.solarStoreId &&
+
+  (
+    Number(baseMeeting.assignedTo || 0) !==
+      Number(version.assignedTo || 0) ||
+
+    version.meetingCategory !==
+      MeetingCategory.COMPANY_MEETING ||
+
+    version.status ===
+      MeetingStatus.CANCELLED ||
+
+    !!version.convertToProject
+  );
+
+let assignmentNotificationAttemptId:
+  number | null = null;
+
+const savedVersion =
+  (
+    shouldTrackActivity ||
+    shouldSynchronizeAssignment
+  )
+    ? await this.meetingRepository.manager
+        .transaction(async (tx) => {
+          const trackingEnabled =
+            await this.meetingActivityEventService
+              .lockActivityConfiguration(tx);
+
+              if (
+  trackingEnabled &&
+
+  baseMeeting.meetingCategory ===
+    MeetingCategory.COMPANY_MEETING &&
+
+  !baseMeeting.solarStoreId
+) {
+  await this.meetingAssignmentService
+  .lockMeetingForVersionUpdate(
+    tx,
+    baseMeeting,
+  );
+}
+
+if (
+  trackingEnabled &&
+  shouldSynchronizeAssignment
+) {
+  await this.meetingAssignmentService
+    .settleMeetingVersionBeforeSave(
+      tx,
+      baseMeeting,
+      version,
+    );
+}
+
+const saved =
+  await tx
+    .getRepository(Meeting)
+    .save(version);
+
+          const activityType =
+            this.getMeetingActivityType(
+              baseMeeting,
+              saved,
+            );
+
+          if (
+            trackingEnabled &&
+            activityType
+          ) {
+            await this.meetingActivityEventService
+              .recordEvent(
+                tx,
+                {
+                  meetingId: saved.id,
+
+                  activityType,
+
+                  referenceType: 'MEETING',
+
+                  referenceId: saved.id,
+                },
+                user,
+              );
+          }
+
+          if (
+  trackingEnabled &&
+  shouldSynchronizeAssignment
+) {
+  const assignmentResult =
+    await this.meetingAssignmentService
+      .synchronizeMeetingVersionAssignment(
+        tx,
+
+        baseMeeting,
+
+        saved,
+
+        user,
+      );
+
+  if (
+    assignmentResult.notificationRequired &&
+    assignmentResult.attemptId
+  ) {
+    assignmentNotificationAttemptId =
+      assignmentResult.attemptId;
+  }
+}
+
+          return saved;
+        })
+    : await this.meetingRepository.save(
+        version,
+      );
+
+const activityType =
+  this.getMeetingActivityType(
+    baseMeeting,
+    savedVersion,
+  );
+
+if (activityType) {
+  await this.recordSavedMeetingActivity(
+    savedVersion,
+    activityType,
+    user,
+  );
+}
+
+if (assignmentNotificationAttemptId !== null) {
+  try {
+    await this.meetingAssignmentNotificationService
+      .notifyAssignment(
+        assignmentNotificationAttemptId,
+      );
+  } catch (error: unknown) {
+    this.accountabilityLogger.error(
+      `Meeting version ${savedVersion.id} assignment notification failed: ${
+        error instanceof Error
+          ? error.message
+          : String(error)
+      }`,
+    );
+  }
+}
+
+return savedVersion;
   }
 
   async uploadMeetingProof(file: any, user: any) {
@@ -1113,24 +1498,57 @@ solarMiterPhone: this.isSolarFranchise(user)
 
     await this.syncSolarMitraMeetingLink(meeting);
 
-// Notify the assigned Meeting Manager after
-// successful meeting creation.
-if (
-  meeting.status === MeetingStatus.SCHEDULED &&
-  Number(meeting.assignedTo || 0) > 0 &&
-  Number(meeting.assignedTo) !== currentUserId
-) {
-  void this.whatsappService.sendMeetingManagerAssignment(
+    const automaticAssignment =
+  await this.applyAutomaticMeetingAssignment(
     meeting,
-    currentUserId,
-    `created-${meeting.id}`,
+
+    user,
+
+    'MEETING_CREATED',
   );
 
-  void this.staffPushNotificationService.sendMeetingManagerAssignment(
-  meeting,
-  currentUserId,
-  `created-${meeting.id}`,
-);
+meeting = automaticAssignment.meeting;
+
+// Notify the final assigned Meeting Manager
+// after successful meeting creation.
+
+if (
+  meeting.status === MeetingStatus.SCHEDULED &&
+
+  Number(meeting.assignedTo || 0) > 0 &&
+
+  Number(meeting.assignedTo) !== currentUserId
+) {
+  /*
+   * The accountability engine sends its own
+   * Accept / Reject WhatsApp notification.
+   *
+   * Do not send the legacy WhatsApp message
+   * when the new assignment engine handled it.
+   */
+  if (!automaticAssignment.handled) {
+    void this.whatsappService
+      .sendMeetingManagerAssignment(
+        meeting,
+
+        currentUserId,
+
+        `created-${meeting.id}`,
+      );
+  }
+
+  /*
+   * Preserve the existing staff app
+   * push notification.
+   */
+  void this.staffPushNotificationService
+    .sendMeetingManagerAssignment(
+      meeting,
+
+      currentUserId,
+
+      `created-${meeting.id}`,
+    );
 }
 
 return meeting;
@@ -2050,6 +2468,104 @@ async getReviewRemarks(
 
   const scope = body.scope === 'single' ? 'single' : 'group';
 
+  const accountabilityResult =
+  await this.meetingAssignmentService
+    .reassignMeetingWithAccountability(
+      id,
+
+      assignedTo,
+
+      assignedToName,
+
+      scope,
+
+      user,
+    );
+
+if (accountabilityResult.handled === true) {
+  const reassignedMeeting =
+    await this.meetingRepository
+      .findOneOrFail({
+        where: {
+          id,
+        },
+      });
+
+  const occurrenceKey =
+    `accountability-reassigned-${id}-${accountabilityResult.previousAssignedTo}-${assignedTo}-${Date.now()}`;
+
+  if (
+    'notificationRequired' in
+      accountabilityResult &&
+
+    accountabilityResult.notificationRequired &&
+
+    'attemptId' in
+      accountabilityResult &&
+
+    accountabilityResult.attemptId
+  ) {
+    try {
+      await this.meetingAssignmentNotificationService
+        .notifyAssignment(
+          accountabilityResult.attemptId,
+        );
+    } catch (error: unknown) {
+      this.accountabilityLogger.error(
+        `Reassigned meeting ${id} notification failed: ${
+          error instanceof Error
+            ? error.message
+            : String(error)
+        }`,
+      );
+    }
+  } else if (
+    assignedTo !== currentUserId
+  ) {
+    void this.whatsappService
+      .sendMeetingManagerAssignment(
+        reassignedMeeting,
+
+        currentUserId,
+
+        occurrenceKey,
+      );
+  }
+
+  /*
+   * Preserve existing staff application
+   * push notification behaviour.
+   */
+  if (assignedTo !== currentUserId) {
+    void this.staffPushNotificationService
+      .sendMeetingManagerAssignment(
+        reassignedMeeting,
+
+        currentUserId,
+
+        occurrenceKey,
+      );
+  }
+
+  return {
+    message:
+      scope === 'single'
+        ? 'Meeting reassigned successfully'
+        : 'Meeting group reassigned successfully',
+
+    scope,
+
+    groupId:
+      accountabilityResult.meetingGroupId,
+
+    assignedTo:
+      accountabilityResult.assignedTo,
+
+    assignedToName:
+      accountabilityResult.assignedToName,
+  };
+}
+
   if (scope === 'single') {
   const previousAssignedTo = Number(
     meeting.assignedTo || 0,
@@ -2358,28 +2874,119 @@ async bulkReassignMeetings(
     );
   }
 
-  const matchingMeetingsQuery =
-    this.buildMeetingListQuery(
-      safeFilters,
-      user,
-    ).select('meeting.id');
+ const matchingMeetingsQuery =
+  this.buildMeetingListQuery(
+    safeFilters,
+    user,
+  ).select('meeting.id', 'id');
 
-  const result = await this.meetingRepository
-    .createQueryBuilder()
-    .update(Meeting)
-    .set({
-      assignedTo,
-      assignedToName,
-      updatedBy: this.getCurrentUserId(user),
-      updatedByName: this.getCurrentUserName(user),
-    })
-    .where(
-      `"id" IN (${matchingMeetingsQuery.getQuery()})`,
-    )
-    .setParameters(
-      matchingMeetingsQuery.getParameters(),
-    )
-    .execute();
+  const result =
+  await this.meetingRepository.manager
+    .transaction(async (tx) => {
+      const trackingEnabled =
+        await this.meetingActivityEventService
+          .lockActivityConfiguration(tx);
+
+      const meetingRepo =
+        tx.getRepository(Meeting);
+
+      const updateData = {
+        assignedTo,
+
+        assignedToName,
+
+        updatedBy:
+          this.getCurrentUserId(user),
+
+        updatedByName:
+          this.getCurrentUserName(user),
+      };
+
+      /*
+       * Preserve the original bulk update
+       * when accountability is disabled.
+       */
+      if (!trackingEnabled) {
+        return meetingRepo
+          .createQueryBuilder()
+          .update(Meeting)
+          .set(updateData)
+          .where(
+            `"id" IN (${matchingMeetingsQuery.getQuery()})`,
+          )
+          .setParameters(
+            matchingMeetingsQuery.getParameters(),
+          )
+          .execute();
+      }
+
+      /*
+       * Capture the exact records selected
+       * by the existing CRM filters.
+       */
+      const matchingRows =
+        await tx
+          .createQueryBuilder()
+          .select(
+            'matched.id',
+            'id',
+          )
+          .from(
+            `(${matchingMeetingsQuery.getQuery()})`,
+            'matched',
+          )
+          .setParameters(
+            matchingMeetingsQuery.getParameters(),
+          )
+          .getRawMany<{
+            id: number;
+          }>();
+
+      const meetingIds = [
+        ...new Set(
+          matchingRows
+            .map((row) => Number(row.id))
+            .filter(
+              (id) =>
+                Number.isSafeInteger(id) &&
+                id > 0,
+            ),
+        ),
+      ];
+
+      if (meetingIds.length === 0) {
+        return {
+          affected: 0,
+        };
+      }
+
+      await this.meetingAssignmentService
+        .synchronizeBulkReassignment(
+          tx,
+
+          meetingIds,
+
+          assignedTo,
+
+          assignedToName,
+
+          user,
+        );
+
+      /*
+       * Update only the originally
+       * selected meeting records.
+       */
+      return meetingRepo
+        .createQueryBuilder()
+        .update(Meeting)
+        .set(updateData)
+        .where(
+          '"id" = ANY(:meetingIds)',
+          { meetingIds },
+        )
+        .execute();
+    });
 
   return {
     message:
@@ -2571,17 +3178,52 @@ if (
   newAssignedTo !== previousAssignedTo &&
   newAssignedTo !== currentUserId
 ) {
-  void this.whatsappService.sendMeetingManagerAssignment(
-    version,
-    currentUserId,
-    `edited-assignment-${version.id}`,
-  );
+  let useLegacyNotification = true;
 
-  void this.staffPushNotificationService.sendMeetingManagerAssignment(
-  version,
-  currentUserId,
-  `edited-assignment-${version.id}`,
-);
+  if (
+    version.meetingCategory ===
+      MeetingCategory.COMPANY_MEETING &&
+
+    !version.solarStoreId
+  ) {
+    try {
+      const hasAccountabilityAssignment =
+        await this.meetingAssignmentService
+          .hasMeetingVersionAssignment(
+            version.id,
+            newAssignedTo,
+          );
+
+      useLegacyNotification =
+        !hasAccountabilityAssignment;
+    } catch (error: unknown) {
+      useLegacyNotification = false;
+
+      this.accountabilityLogger.error(
+        `Meeting ${version.id} assignment notification verification failed: ${
+          error instanceof Error
+            ? error.message
+            : String(error)
+        }`,
+      );
+    }
+  }
+
+  if (useLegacyNotification) {
+    void this.whatsappService
+      .sendMeetingManagerAssignment(
+        version,
+        currentUserId,
+        `edited-assignment-${version.id}`,
+      );
+  }
+
+  void this.staffPushNotificationService
+    .sendMeetingManagerAssignment(
+      version,
+      currentUserId,
+      `edited-assignment-${version.id}`,
+    );
 }
 
 return version;
@@ -2785,6 +3427,11 @@ if (
 }
 
 if (actionData.status === MeetingStatus.RESCHEDULED) {
+
+  const previousMeeting = {
+  ...existingMeeting,
+};
+
     if (!actionData.newScheduledAt) {
       throw new BadRequestException(
         'New scheduled date/time is required for rescheduling',
@@ -2860,7 +3507,92 @@ if (actionData.proposedSystemKw !== undefined) {
 existingMeeting.updatedBy = this.getCurrentUserId(user);
 existingMeeting.updatedByName = this.getCurrentUserName(user);
 
-return this.meetingRepository.save(existingMeeting);
+const expectedActivityType =
+  this.getMeetingActivityType(
+    previousMeeting,
+    existingMeeting,
+  );
+
+const shouldTrackActivity =
+  !!expectedActivityType &&
+  Number(existingMeeting.assignedTo) ===
+    this.getCurrentUserId(user);
+
+const savedMeeting =
+  shouldTrackActivity
+    ? await this.meetingRepository.manager
+        .transaction(async (tx) => {
+          const trackingEnabled =
+            await this.meetingActivityEventService
+              .lockActivityConfiguration(tx);
+
+          // Validate the original meeting before saving activity.
+          // Use the same group lock order as assignment operations.
+          if (
+            trackingEnabled &&
+            previousMeeting.meetingCategory ===
+              MeetingCategory.COMPANY_MEETING &&
+            !previousMeeting.solarStoreId
+          ) {
+            await this.meetingAssignmentService
+              .lockMeetingForVersionUpdate(
+                tx,
+                previousMeeting,
+              );
+          }
+
+          const saved =
+            await tx
+              .getRepository(Meeting)
+              .save(existingMeeting);
+
+          const activityType =
+            this.getMeetingActivityType(
+              previousMeeting,
+              saved,
+            );
+
+          if (
+            trackingEnabled &&
+            activityType
+          ) {
+            await this.meetingActivityEventService
+              .recordEvent(
+                tx,
+                {
+                  meetingId: saved.id,
+
+                  activityType,
+
+                  referenceType: 'MEETING',
+
+                  referenceId: saved.id,
+                },
+                user,
+              );
+          }
+
+          return saved;
+        })
+    : await this.meetingRepository.save(
+        existingMeeting,
+      );
+
+const activityType =
+  this.getMeetingActivityType(
+    previousMeeting,
+    savedMeeting,
+  );
+
+if (activityType) {
+  await this.recordSavedMeetingActivity(
+    savedMeeting,
+    activityType,
+    user,
+  );
+}
+
+return savedMeeting;
   }
 
   const updatedMeeting =
@@ -3376,7 +4108,123 @@ async handleCustomerAppointmentReminderWhatsappCron() {
 
 this.assertCanModifyMeeting(existingMeeting, user);
 
-await this.meetingRepository.delete(id);
+let assignmentNotificationAttemptId:
+  number | null = null;
+
+if (
+  existingMeeting.meetingCategory ===
+    MeetingCategory.COMPANY_MEETING &&
+  !existingMeeting.solarStoreId
+) {
+  assignmentNotificationAttemptId =
+    await this.meetingRepository.manager
+      .transaction(async (tx) => {
+        const trackingEnabled =
+  await this.meetingActivityEventService
+    .lockActivityConfiguration(tx);
+
+if (trackingEnabled) {
+  await this.meetingAssignmentService
+    .lockMeetingForDeletion(
+      tx,
+      id,
+    );
+}
+
+// Revalidate the requested record inside
+// the deletion transaction.
+        const lockedMeeting =
+          await tx
+            .getRepository(Meeting)
+            .findOneOrFail({
+              where: { id },
+              lock: {
+                mode: 'pessimistic_write',
+              },
+            });
+
+        this.assertCanModifyMeeting(
+          lockedMeeting,
+          user,
+        );
+
+        const reconciliation =
+          trackingEnabled
+            ? await this.meetingAssignmentService
+                .synchronizeMeetingDeletion(
+                  tx,
+                  id,
+                  user,
+                )
+            : null;
+
+        await tx
+          .getRepository(Meeting)
+          .delete(id);
+
+        if (
+          !reconciliation?.restartAssignment ||
+          !reconciliation.survivingMeetingId ||
+          !reconciliation.survivingManagerUserId
+        ) {
+          return null;
+        }
+
+        const assignment =
+          await this.meetingAssignmentService
+            .startAssignmentCycle(
+              reconciliation.survivingMeetingId,
+              user,
+              {
+                preferredManagerUserId:
+                  reconciliation.survivingManagerUserId,
+
+                assignmentSource:
+                  'MEETING_DELETION_RESTORED_ASSIGNMENT',
+
+                preserveHistoricalOwnership:
+                  true,
+              },
+              tx,
+            );
+
+        if (
+          assignment.handled &&
+          'notificationRequired' in assignment &&
+          assignment.notificationRequired &&
+          'attempt' in assignment &&
+          assignment.attempt
+        ) {
+          return assignment.attempt.id;
+        }
+
+        if (assignment.handled) {
+          throw new BadRequestException(
+            'Unexpected existing assignment during meeting deletion. Please refresh and retry.',
+          );
+        }
+
+        // Preserve the surviving meeting's existing
+        // ownership if accountability routing is
+        // unavailable.
+        return null;
+      });
+} else {
+  await this.meetingRepository.delete(id);
+}
+
+if (assignmentNotificationAttemptId) {
+  try {
+    await this.meetingAssignmentNotificationService
+      .notifyAssignment(
+        assignmentNotificationAttemptId,
+      );
+  } catch (error: any) {
+    this.accountabilityLogger.error(
+      `Restored assignment notification failed for attempt ${assignmentNotificationAttemptId}: ${error?.message || error}`,
+    );
+  }
+}
 
     return {
       message: `Meeting with ID ${id} deleted successfully`,
