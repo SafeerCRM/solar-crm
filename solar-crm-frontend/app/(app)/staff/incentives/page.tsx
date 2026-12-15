@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import axios from 'axios';
+import SiteInspectionIncentivePolicy from './components/SiteInspectionIncentivePolicy';
+import SiteInspectionIncentiveReport from './components/SiteInspectionIncentiveReport';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL;
 
@@ -206,6 +208,10 @@ export default function IncentiveRulesPage() {
           mode.
         </p>
       </div>
+
+      <SiteInspectionIncentivePolicy />
+
+      <SiteInspectionIncentiveReport />
 
       <div className="grid gap-4 md:grid-cols-4">
         <div className="rounded-2xl bg-white p-4 shadow">

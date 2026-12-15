@@ -36,6 +36,20 @@ function money(value: any) {
   return `₹${Number(value || 0).toLocaleString('en-IN')}`;
 }
 
+function hasSiteInspectionIncentives(item: any) {
+  const snapshot = item?.calculationSnapshot;
+
+  return (
+    Number(item?.siteInspectionIncentiveAmount || 0) !== 0 ||
+    Number(snapshot?.siteInspectionIncentives?.totalInspections || 0) > 0 ||
+    Number(snapshot?.siteInspectionRelease?.releasedCount || 0) > 0 ||
+    (
+      Array.isArray(snapshot?.siteInspectionIncentives?.records) &&
+      snapshot.siteInspectionIncentives.records.length > 0
+    )
+  );
+}
+
 function payrollLabel(value: any) {
   return String(value || '')
     .replace(/_/g, ' ')
@@ -471,6 +485,21 @@ const [viewCalculationOpen, setViewCalculationOpen] =
             className="rounded-xl border p-3"
           />
 
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3">
+            <p className="text-xs font-semibold uppercase text-indigo-700">
+              Site Inspection Incentive
+            </p>
+
+            <p className="mt-1 text-sm font-semibold text-indigo-950">
+              Calculated Automatically
+            </p>
+
+            <p className="mt-1 text-xs leading-relaxed text-indigo-700">
+              Eligible inspection incentives are added separately to payroll.
+              The amount is calculated by the system and cannot be edited manually.
+            </p>
+          </div>
+
           <input
             type="number"
             placeholder="Other Allowance"
@@ -489,11 +518,16 @@ const [viewCalculationOpen, setViewCalculationOpen] =
 
           <input
             type="number"
-            placeholder="Owner Override Net Salary (Excl. Solar Mitra)"
+            placeholder="Owner Override Base Net Salary"
             value={form.ownerOverrideNetSalary}
             onChange={(e) => setForm({ ...form, ownerOverrideNetSalary: e.target.value })}
             className="rounded-xl border p-3"
           />
+
+          <p className="text-xs leading-relaxed text-amber-700 md:col-span-2">
+            Owner Override excludes Solar Mitra adjustments and Site Inspection
+            Incentive. These are applied separately by the system.
+          </p>
 
           <input
             placeholder="Owner Override Reason"
@@ -615,6 +649,52 @@ const [viewCalculationOpen, setViewCalculationOpen] =
   )}
   {' '}| Staff Incentive {money(item.incentiveAmount)}
 </p>
+
+{hasSiteInspectionIncentives(item) && (
+  <div className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 p-3">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <p className="text-sm font-bold text-indigo-950">
+        Site Inspection Incentive
+      </p>
+
+      <span className="text-lg font-bold text-indigo-700">
+        {money(item.siteInspectionIncentiveAmount)}
+      </span>
+    </div>
+
+    <div className="mt-3 grid grid-cols-2 gap-3">
+      <div>
+        <p className="text-xs text-indigo-700">
+          Eligible Inspections
+        </p>
+        <p className="font-bold text-indigo-950">
+          {Number(
+            item.calculationSnapshot
+              ?.siteInspectionIncentives?.totalInspections || 0
+          )}
+        </p>
+      </div>
+
+      <div>
+        <p className="text-xs text-indigo-700">
+          Payroll Settlement
+        </p>
+        <p className="font-semibold text-indigo-950">
+          {item.isHidden
+            ? 'Released'
+            : item.status === 'PAID'
+              ? 'Paid'
+              : 'Reserved'}
+        </p>
+      </div>
+    </div>
+
+    <p className="mt-3 border-t border-indigo-200 pt-2 text-xs text-indigo-700">
+      Automatically included in payroll earnings.
+      View Calculation for project-wise details.
+    </p>
+  </div>
+)}
 
 {(
   Number(item.solarMitraCreatorIncentiveAmount || 0) > 0 ||
@@ -962,7 +1042,8 @@ item.ruleSnapshot ? (
   Number(item.solarMitraCreatorIncentiveAmount || 0) === 0 &&
   Number(item.solarMitraProjectIncentiveAmount || 0) === 0 &&
   Number(item.solarMitraNetworkIncentiveAmount || 0) === 0 &&
-  Number(item.solarMitraRecoveryDeduction || 0) === 0 && (
+  Number(item.solarMitraRecoveryDeduction || 0) === 0 &&
+  !hasSiteInspectionIncentives(item) && (
     <button
       onClick={() => hideRestore(item, true)}
       className="rounded-xl bg-green-600 px-3 py-2 text-sm font-semibold text-white"
@@ -976,11 +1057,12 @@ item.ruleSnapshot ? (
     Number(item.solarMitraCreatorIncentiveAmount || 0) !== 0 ||
     Number(item.solarMitraProjectIncentiveAmount || 0) !== 0 ||
     Number(item.solarMitraNetworkIncentiveAmount || 0) !== 0 ||
-    Number(item.solarMitraRecoveryDeduction || 0) !== 0
+    Number(item.solarMitraRecoveryDeduction || 0) !== 0 ||
+    hasSiteInspectionIncentives(item)
   ) && (
     <p className="max-w-xs rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs font-medium text-amber-800">
       Restore unavailable. Generate fresh payroll to
-      recalculate and reserve eligible Solar Mitra incentives.
+      recalculate and reserve eligible Solar Mitra or Site Inspection incentives.
     </p>
 )}
                   </div>
@@ -1161,6 +1243,10 @@ item.ruleSnapshot ? (
     </div>
 
     {[
+  {
+    label: 'Site Inspection Incentive',
+    amount: viewPayroll.siteInspectionIncentiveAmount,
+  },
   {
     label: 'Solar Mitra Creator Incentive',
     amount: viewPayroll.solarMitraCreatorIncentiveAmount,
@@ -1769,6 +1855,171 @@ item.ruleSnapshot ? (
   </div>
 )}
 
+        {hasSiteInspectionIncentives(viewPayroll) && (() => {
+          const snapshot =
+            viewPayroll.calculationSnapshot?.siteInspectionIncentives;
+
+          const records: any[] = Array.isArray(snapshot?.records)
+            ? snapshot.records
+            : [];
+
+          const settlementStatus = viewPayroll.isHidden
+            ? 'Released'
+            : viewPayroll.status === 'PAID'
+              ? 'Paid'
+              : 'Reserved';
+
+          return (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="font-bold text-indigo-950">
+                    Inspection Incentive Breakdown
+                  </h3>
+
+                  <p className="mt-1 text-xs text-indigo-700">
+                    Stored payroll earnings based on eligible completed site inspections.
+                  </p>
+                </div>
+
+                <span className="rounded-full border border-indigo-200 bg-white px-3 py-1 text-xs font-semibold text-indigo-800">
+                  {settlementStatus}
+                </span>
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <div className="rounded-xl border border-indigo-100 bg-white p-3">
+                  <p className="text-xs text-gray-500">
+                    Total Inspections
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-indigo-950">
+                    {Number(snapshot?.totalInspections ?? records.length)}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-indigo-100 bg-white p-3">
+                  <p className="text-xs text-gray-500">
+                    Current Month Earnings
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-indigo-700">
+                    {money(snapshot?.currentMonthAmount)}
+                  </p>
+                  <p className="mt-1 text-xs text-gray-500">
+                    {Number(snapshot?.currentMonthInspections || 0)} inspection(s)
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-indigo-100 bg-white p-3">
+                  <p className="text-xs text-gray-500">
+                    Previous Unpaid Earnings
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-indigo-700">
+                    {money(snapshot?.carryForwardAmount)}
+                  </p>
+                  <p className="mt-1 text-xs text-gray-500">
+                    {Number(snapshot?.carryForwardInspections || 0)} inspection(s)
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-indigo-200 bg-indigo-100 p-3">
+                  <p className="text-xs font-semibold text-indigo-700">
+                    Total Payroll Incentive
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-indigo-950">
+                    {money(viewPayroll.siteInspectionIncentiveAmount)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-5">
+                <h4 className="text-sm font-bold text-indigo-950">
+                  Project-wise Earnings
+                </h4>
+
+                {records.length === 0 ? (
+                  <p className="mt-3 rounded-lg bg-white p-3 text-sm text-gray-500">
+                    No project-wise records available in this payroll snapshot.
+                  </p>
+                ) : (
+                  <div className="mt-3 overflow-x-auto rounded-xl border border-indigo-100 bg-white">
+                    <table className="w-full min-w-[650px] text-left text-sm">
+                      <thead className="bg-indigo-100 text-xs font-semibold text-indigo-900">
+                        <tr>
+                          <th className="px-3 py-3">Project ID</th>
+                          <th className="px-3 py-3">Inspection ID</th>
+                          <th className="px-3 py-3">Earned On (IST)</th>
+                          <th className="px-3 py-3">Policy</th>
+                          <th className="px-3 py-3 text-right">Incentive</th>
+                        </tr>
+                      </thead>
+
+                      <tbody className="divide-y divide-gray-100">
+                        {records.map((record) => (
+                          <tr key={record.id} className="hover:bg-indigo-50/50">
+                            <td className="px-3 py-3 font-semibold text-gray-900">
+                              #{record.projectId}
+                            </td>
+
+                            <td className="px-3 py-3 text-gray-600">
+                              #{record.inspectionId}
+                            </td>
+
+                            <td className="px-3 py-3 text-gray-600">
+                              {record.earnedAt
+                                ? new Date(record.earnedAt).toLocaleString('en-IN', {
+                                    timeZone: 'Asia/Kolkata',
+                                    day: '2-digit',
+                                    month: 'short',
+                                    year: 'numeric',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })
+                                : '-'}
+                            </td>
+
+                            <td className="px-3 py-3 text-gray-600">
+                              #{record.policyId}
+                            </td>
+
+                            <td className="px-3 py-3 text-right font-bold text-indigo-700">
+                              {money(record.amount)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+
+                      <tfoot className="border-t bg-indigo-50">
+                        <tr>
+                          <td colSpan={4} className="px-3 py-3 font-bold text-indigo-950">
+                            Total Incentive
+                          </td>
+
+                          <td className="px-3 py-3 text-right font-bold text-indigo-950">
+                            {money(viewPayroll.siteInspectionIncentiveAmount)}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              <p className="mt-4 text-xs leading-relaxed text-indigo-700">
+                Each incentive retains the policy and amount applicable when it was
+                earned. Subsequent policy changes do not alter these stored earnings.
+              </p>
+
+              {viewPayroll.isHidden && (
+                <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-800">
+                  This payroll is hidden. Its inspection incentive reservations
+                  have been released. Generate fresh payroll to reserve eligible
+                  unpaid incentives again.
+                </p>
+              )}
+            </div>
+          );
+        })()}
+
         {viewPayroll.ownerOverrideApplied ? (
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
             <h3 className="font-bold text-amber-800">
@@ -1776,7 +2027,7 @@ item.ruleSnapshot ? (
             </h3>
 
             <p className="mt-2 text-sm text-amber-700">
-              Override Net Salary (Before Solar Mitra Adjustments):{' '}
+              Override Net Salary (Before Solar Mitra and Site Inspection Adjustments):{' '}
               {money(
                 viewPayroll.ownerOverrideNetSalary,
               )}
