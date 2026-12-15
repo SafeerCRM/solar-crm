@@ -92,6 +92,31 @@ async exportCsv(
     return this.meetingService.getDetail(id, user);
   }
 
+
+  @Get(':id/verification')
+  getMeetingVerification(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: any,
+  ) {
+    return this.meetingService.getMeetingVerification(
+      id,
+      user,
+    );
+  }
+
+  @Post(':id/verification')
+  saveMeetingVerification(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: any,
+    @CurrentUser() user: any,
+  ) {
+    return this.meetingService.saveMeetingVerification(
+      id,
+      body,
+      user,
+    );
+  }
+
   @Get(':id/review-remarks')
 getReviewRemarks(
   @Param('id', ParseIntPipe) id: number,
@@ -178,7 +203,7 @@ reassignMeeting(
     return this.meetingService.updateStatus(id, body, user);
   }
 
-  
+
 
   @Delete(':id')
   remove(

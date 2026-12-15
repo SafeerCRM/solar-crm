@@ -1,3 +1,4 @@
+import { MeetingVerification } from './meeting-verification.entity';
 import { Module, forwardRef } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Meeting } from './meeting.entity';
@@ -23,6 +24,7 @@ import {
 @Module({
   imports: [
     TypeOrmModule.forFeature([
+      MeetingVerification,
   Meeting,
   MeetingReviewRemark,
   SolarMitraReferral,

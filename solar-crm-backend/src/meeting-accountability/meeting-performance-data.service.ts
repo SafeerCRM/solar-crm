@@ -470,6 +470,7 @@ async getProjectMetrics(
   periodStart: Date,
   periodEnd: Date,
   minimumPaymentPercentage: number,
+  includeProjectIds = false,
 ) {
   const managerIds =
     this.validateManagerIds(
@@ -505,6 +506,7 @@ async getProjectMetrics(
       projectCompletedOrders: number;
       fullPaymentCompletedOrders: number;
       projectAndPaymentCompletedOrders: number;
+      qualifyingProjectIds?: Record<string, number[]>;
     }
   >();
 
@@ -518,6 +520,9 @@ async getProjectMetrics(
       projectCompletedOrders: 0,
       fullPaymentCompletedOrders: 0,
       projectAndPaymentCompletedOrders: 0,
+      ...(includeProjectIds
+        ? { qualifyingProjectIds: {} }
+        : {}),
     });
   }
 
@@ -783,8 +788,19 @@ async getProjectMetrics(
     )
   `;
 
-  const rows =
-    await this.projectRepository.manager
+  const projectIdFields = {
+    CREATED: 'result."createdDate"',
+    APPROVED: 'result."approvedDate"',
+    PAYMENT_THRESHOLD: 'result."paymentThresholdDate"',
+    INSTALLATION_COMPLETED: 'result."installationDate"',
+    GENERATION_STARTED: 'result."generationDate"',
+    PROJECT_COMPLETED: 'result."projectCompletionDate"',
+    FULL_PAYMENT_COMPLETED: 'result."fullPaymentDate"',
+    PROJECT_AND_PAYMENT_COMPLETED: combinedCompletionDateSql,
+  };
+
+  const aggregateQuery =
+    this.projectRepository.manager
       .createQueryBuilder()
 
       .select(
@@ -871,7 +887,29 @@ async getProjectMetrics(
         'result."managerUserId"',
       )
 
-      .getRawMany();
+      ;
+
+  if (includeProjectIds) {
+    for (const [key, dateSql] of Object.entries(projectIdFields)) {
+      aggregateQuery.addSelect(
+        `COALESCE(
+          ARRAY_AGG(
+            DISTINCT result."projectId"
+            ORDER BY result."projectId"
+          ) FILTER (
+            WHERE (${dateSql}) >=
+              (CAST(:periodStart AS timestamptz) AT TIME ZONE 'UTC')
+            AND (${dateSql}) <
+              (CAST(:periodEnd AS timestamptz) AT TIME ZONE 'UTC')
+          ),
+          ARRAY[]::integer[]
+        )`,
+        `ids_${key}`,
+      );
+    }
+  }
+
+  const rows = await aggregateQuery.getRawMany();
 
   for (const row of rows) {
     const managerMetrics =
@@ -881,6 +919,16 @@ async getProjectMetrics(
 
     if (!managerMetrics) {
       continue;
+    }
+
+    if (includeProjectIds) {
+      managerMetrics.qualifyingProjectIds =
+        Object.fromEntries(
+          Object.keys(projectIdFields).map((key) => [
+            key,
+            (row[`ids_${key}`] || []).map(Number),
+          ]),
+        );
     }
 
     managerMetrics.createdOrders =

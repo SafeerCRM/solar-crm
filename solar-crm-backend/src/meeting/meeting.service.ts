@@ -1,4 +1,8 @@
 import {
+  MeetingVerification,
+  MeetingVerificationStatus,
+} from './meeting-verification.entity';
+import {
   BadRequestException,
   ForbiddenException,
   Injectable,
@@ -242,6 +246,10 @@ private readonly solarStoreRepository: Repository<SolarStore>,
 
 @InjectRepository(StaffMember)
 private readonly staffMemberRepository: Repository<StaffMember>,
+
+  @InjectRepository(MeetingVerification)
+  private readonly meetingVerificationRepository:
+    Repository<MeetingVerification>,
 
   @InjectRepository(MeetingReviewRemark)
   private readonly meetingReviewRemarkRepository:
@@ -1718,7 +1726,70 @@ return meeting;
     });
   }
 
-    // Meeting Rating filters
+
+  // Meeting Verification filters
+  const verificationFilter = String(
+    query?.verificationStatus || 'ALL',
+  ).trim().toUpperCase();
+
+  const verificationStatusSql = `
+    (
+      SELECT verification.status
+      FROM "meeting_verification" verification
+      WHERE verification."meetingGroupId" =
+        COALESCE(
+          "meeting"."meetingGroupId",
+          "meeting"."id"
+        )
+      ORDER BY verification.id DESC
+      LIMIT 1
+    )
+  `;
+
+  if (verificationFilter !== 'ALL') {
+    if (
+      !this.isOwner(user) &&
+      !this.isMeetingAssistant(user)
+    ) {
+      throw new ForbiddenException(
+        'You cannot filter meeting verification',
+      );
+    }
+
+    if (verificationFilter === 'PENDING_VERIFICATION') {
+      qb.andWhere(`${verificationStatusSql} IS NULL`);
+
+      qb.andWhere(`
+        EXISTS (
+          SELECT 1
+          FROM "meetings" completed
+          WHERE COALESCE(
+            completed."meetingGroupId",
+            completed.id
+          ) = COALESCE(
+            "meeting"."meetingGroupId",
+            "meeting"."id"
+          )
+          AND completed.status = 'COMPLETED'
+        )
+      `);
+    } else if (
+      Object.values(MeetingVerificationStatus).includes(
+        verificationFilter as MeetingVerificationStatus,
+      )
+    ) {
+      qb.andWhere(
+        `${verificationStatusSql} = :verificationFilter`,
+        { verificationFilter },
+      );
+    } else {
+      throw new BadRequestException(
+        'Invalid verification filter',
+      );
+    }
+  }
+
+  // Meeting Rating filters
   const ratingFrom = this.normalizeMeetingRating(
     query?.ratingFrom,
   );
@@ -2169,6 +2240,68 @@ if (groupIds.length > 0) {
   }
 }
 
+
+const verificationMap = new Map<number, string>();
+const completedGroupIds = new Set<number>();
+
+const canViewVerification =
+  this.isOwner(user) ||
+  this.isMeetingAssistant(user);
+
+if (canViewVerification && groupIds.length > 0) {
+  const verificationRows =
+    await this.meetingVerificationRepository
+      .createQueryBuilder('verification')
+      .distinctOn(['verification.meetingGroupId'])
+      .select(
+        'verification.meetingGroupId',
+        'groupId',
+      )
+      .addSelect(
+        'verification.status',
+        'status',
+      )
+      .where(
+        'verification.meetingGroupId IN (:...groupIds)',
+        { groupIds },
+      )
+      .orderBy(
+        'verification.meetingGroupId',
+        'ASC',
+      )
+      .addOrderBy('verification.id', 'DESC')
+      .getRawMany();
+
+  for (const row of verificationRows) {
+    verificationMap.set(
+      Number(row.groupId),
+      row.status,
+    );
+  }
+
+  const completedRows =
+    await this.meetingRepository
+      .createQueryBuilder('completed')
+      .select(
+        'COALESCE(completed."meetingGroupId", completed.id)',
+        'groupId',
+      )
+      .distinct(true)
+      .where(
+        'COALESCE(completed."meetingGroupId", completed.id) IN (:...groupIds)',
+        { groupIds },
+      )
+      .andWhere(
+        'completed.status = :completedStatus',
+        { completedStatus: 'COMPLETED' },
+      )
+      .getRawMany();
+
+  for (const row of completedRows) {
+    completedGroupIds.add(Number(row.groupId));
+  }
+}
+
 const dataWithPendingAge = data.map(
   (meeting) => {
     const groupId = Number(
@@ -2181,6 +2314,18 @@ const dataWithPendingAge = data.map(
 
     return {
       ...meeting,
+
+      ...(canViewVerification
+        ? {
+            verificationStatus:
+              verificationMap.get(groupId) ||
+              (
+                completedGroupIds.has(groupId)
+                  ? 'PENDING_VERIFICATION'
+                  : null
+              ),
+          }
+        : {}),
       pendingSince:
         pendingInfo?.pendingSince ||
         null,
@@ -2336,7 +2481,168 @@ async exportCsv(
     };
   }
 
-  async addReviewRemark(
+
+  async getMeetingVerification(
+    id: number,
+    user: any,
+  ) {
+    if (
+      !this.isMeetingAssistant(user) &&
+      !this.isOwner(user)
+    ) {
+      throw new ForbiddenException(
+        'You cannot access meeting verification',
+      );
+    }
+
+    const meeting =
+      await this.getAccessibleMeeting(id, user);
+
+    const meetingGroupId =
+      meeting.meetingGroupId || meeting.id;
+
+    const history =
+      await this.meetingVerificationRepository.find({
+        where: { meetingGroupId },
+        order: { id: 'DESC' },
+      });
+
+    return {
+      meetingGroupId,
+      status: history[0]?.status || 'PENDING_VERIFICATION',
+      latest: history[0] || null,
+      history,
+    };
+  }
+
+  async saveMeetingVerification(
+    id: number,
+    body: any,
+    user: any,
+  ) {
+    if (
+      !this.isMeetingAssistant(user) &&
+      !this.isOwner(user)
+    ) {
+      throw new ForbiddenException(
+        'Only Meeting Assistant or Owner can verify meetings',
+      );
+    }
+
+    const meeting =
+      await this.getAccessibleMeeting(id, user);
+
+    const status = String(
+      body?.status || '',
+    ).trim().toUpperCase() as MeetingVerificationStatus;
+
+    if (
+      !Object.values(
+        MeetingVerificationStatus,
+      ).includes(status)
+    ) {
+      throw new BadRequestException(
+        'Invalid meeting verification status',
+      );
+    }
+
+    const meetingGroupId =
+      meeting.meetingGroupId || meeting.id;
+
+    return this.meetingVerificationRepository.manager.transaction(
+      async (manager) => {
+        const repository =
+          manager.getRepository(MeetingVerification);
+
+        // Serialize verification changes for this meeting group.
+        await manager.query(
+          'SELECT pg_advisory_xact_lock($1::integer, $2::integer)',
+          [73125, meetingGroupId],
+        );
+
+        const completedMeeting =
+          await manager.getRepository(Meeting)
+            .createQueryBuilder('meeting')
+            .where(
+              'COALESCE(meeting."meetingGroupId", meeting.id) = :meetingGroupId',
+              { meetingGroupId },
+            )
+            .andWhere(
+              'meeting.status = :completed',
+              { completed: 'COMPLETED' },
+            )
+            .orderBy('meeting.id', 'ASC')
+            .getOne();
+
+        if (!completedMeeting) {
+          throw new BadRequestException(
+            'Only completed meetings can be verified',
+          );
+        }
+
+        const managerUserId = Number(
+          completedMeeting.assignedTo || 0,
+        );
+
+        const verifiedBy = Number(
+          this.getCurrentUserId(user) || 0,
+        );
+
+        if (
+          !Number.isSafeInteger(managerUserId) ||
+          managerUserId <= 0
+        ) {
+          throw new BadRequestException(
+            'Completed meeting has no assigned manager',
+          );
+        }
+
+        if (
+          !Number.isSafeInteger(verifiedBy) ||
+          verifiedBy <= 0 ||
+          verifiedBy === managerUserId
+        ) {
+          throw new ForbiddenException(
+            'Invalid verifier or self-verification',
+          );
+        }
+
+        const remarks =
+          String(body?.remarks || '').trim() || null;
+
+        const latest = await repository.findOne({
+          where: { meetingGroupId },
+          order: { id: 'DESC' },
+        });
+
+        // Repeated identical submissions are idempotent.
+        if (
+          latest &&
+          latest.status === status &&
+          latest.remarks === remarks &&
+          latest.meetingId === completedMeeting.id
+        ) {
+          return latest;
+        }
+
+        return repository.save(
+          repository.create({
+            meetingId: completedMeeting.id,
+            meetingGroupId,
+            managerUserId,
+            status,
+            remarks,
+            verifiedBy,
+            verifiedByName:
+              this.getCurrentUserName(user) || '',
+            verifiedAt: new Date(),
+          }),
+        );
+      },
+    );
+  }
+
+async addReviewRemark(
   id: number,
   body: any,
   user: any,

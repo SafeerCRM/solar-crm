@@ -1,3 +1,5 @@
+import { StaffMeetingPayoutReportService } from './staff-meeting-payout-report.service';
+import { StaffMeetingPayoutPolicyService } from './staff-meeting-payout-policy.service';
 import {
   BadRequestException,
   Body,
@@ -37,6 +39,12 @@ import { FilesInterceptor } from '@nestjs/platform-express';
 @Controller('staff')
 export class StaffController {
   constructor(
+    private readonly meetingPayoutReportService:
+      StaffMeetingPayoutReportService,
+
+    private readonly meetingPayoutPolicyService:
+      StaffMeetingPayoutPolicyService,
+
   private readonly staffService:
     StaffService,
 
@@ -676,6 +684,33 @@ updateInspectionIncentivePolicy(
       body,
       user,
     );
+}
+
+
+@Roles('OWNER')
+@Get('meeting-payout-policy')
+getMeetingPayoutPolicy() {
+  return this.meetingPayoutPolicyService
+    .getPolicyOverview();
+}
+
+@Roles('OWNER')
+@Post('meeting-payout-policy')
+saveMeetingPayoutPolicy(
+  @Body() body: any,
+  @CurrentUser() user: any,
+) {
+  return this.meetingPayoutPolicyService
+    .savePolicy(body, user);
+}
+
+@Roles('OWNER')
+@Get('meeting-payout-report')
+getMeetingPayoutReport(
+  @Query() query: any,
+) {
+  return this.meetingPayoutReportService
+    .getReport(query);
 }
 
 @Get('payroll-rules')

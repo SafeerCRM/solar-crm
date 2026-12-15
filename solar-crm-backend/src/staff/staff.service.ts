@@ -1,3 +1,4 @@
+import { StaffMeetingPayoutCalculationService } from './staff-meeting-payout-calculation.service';
 import { Project as InspectionReportProject } from '../project/project.entity';
 import { ProjectInspection as InspectionReportProjectInspection } from '../project/project-inspection.entity';
 import { StaffInspectionIncentivePolicy } from './staff-inspection-incentive-policy.entity';
@@ -172,6 +173,9 @@ private readonly attendanceExceptionRepo:
 
 private readonly payrollCalculator:
   StaffPayrollCalculatorService,
+    private readonly meetingPayoutCalculationService:
+      StaffMeetingPayoutCalculationService,
+
 
 private readonly payrollMetricResolverService:
   StaffPayrollMetricResolverService,
@@ -5103,13 +5107,94 @@ private async calculateStaffPayrollByRole(
     .toUpperCase();
 
   switch (normalizedRole) {
-    case 'MEETING_MANAGER':
-      return this.payrollCalculator
-        .calculateMeetingManagerPayroll(
+    case 'MEETING_MANAGER': {
+      const { periodStart } =
+        this.meetingPayoutCalculationService.getMonthRange(
           payrollMonth,
-          linkedUserId,
-          basicSalary,
         );
+
+      if (Date.now() < periodStart.getTime()) {
+        throw new BadRequestException(
+          'Future-month Meeting Manager payroll cannot be generated',
+        );
+      }
+
+
+      const payout =
+        await this.meetingPayoutCalculationService
+          .calculate(
+            payrollMonth,
+            linkedUserId,
+          );
+
+      if (!payout) {
+        return this.payrollCalculator
+          .calculateMeetingManagerPayroll(
+            payrollMonth,
+            linkedUserId,
+            basicSalary,
+          );
+      }
+
+      const salaryAmount = 0;
+      const salaryPercentage = 0;
+
+      return {
+        eligibilityMet: payout.eligibilityMet,
+        eligibilityReason: payout.eligibilityReason,
+
+        salaryAmount,
+        salaryPercentage,
+
+        incentiveAmount: payout.totalPayout,
+
+        actualMetrics: {
+          actualMeetings:
+            payout.totalVerifiedMeetings,
+
+          actualOrders:
+            payout.qualifyingProjects,
+
+          VERIFIED_MEETINGS:
+            payout.totalVerifiedMeetings,
+
+          ELIGIBLE_VERIFIED_MEETINGS:
+            payout.eligibleMeetings,
+
+          PAYABLE_MEETINGS:
+            payout.payableMeetings,
+
+          QUALIFYING_PROJECTS:
+            payout.qualifyingProjects,
+
+          PAYABLE_PROJECTS:
+            payout.payableProjects,
+        },
+
+        calculationSnapshot: {
+          calculationType:
+            'MEETING_MANAGER_PAYOUT',
+
+          salaryAmount,
+          salaryPercentage,
+
+          incentiveAmount:
+            payout.totalPayout,
+
+          meetingManagerPayout: payout,
+        },
+
+        ruleSnapshot: {
+          ruleType:
+            'MEETING_MANAGER_PAYOUT',
+
+          policyId: payout.policyId,
+
+          policy:
+            payout.policySnapshot,
+        },
+      };
+    }
 
     case 'LEAD_MANAGER':
       return this.payrollCalculator
@@ -5473,6 +5558,23 @@ async generatePayroll(
 
   const calculation: any =
     payrollCalculation;
+
+  const meetingPayout =
+    calculation?.calculationSnapshot?.meetingManagerPayout;
+
+  if (meetingPayout) {
+    const { periodEnd } =
+      this.meetingPayoutCalculationService.getMonthRange(
+        body.payrollMonth,
+      );
+
+    if (Date.now() < periodEnd.getTime()) {
+      throw new BadRequestException(
+        'Meeting Manager payout payroll can only be generated after the payroll month closes',
+      );
+    }
+  }
+
 
   const eligibilityMet =
   Boolean(
@@ -5904,12 +6006,247 @@ if (
   );
 }
 
+/*
+ * Revalidate Meeting Manager payout before
+ * creating payroll and financial reservations.
+ */
+
+const originalMeetingPayout =
+  payroll.calculationSnapshot?.meetingManagerPayout;
+
+if (originalMeetingPayout) {
+  const verificationGroupIds = [
+    ...new Set<number>(
+      originalMeetingPayout.meetingDetails.map(
+        (record: any) => Number(record.meetingGroupId),
+      ),
+    ),
+  ].sort((a, b) => a - b);
+
+  for (const groupId of verificationGroupIds) {
+    await manager.query(
+      'SELECT pg_advisory_xact_lock($1::integer, $2::integer)',
+      [73125, groupId],
+    );
+  }
+
+  const latestMeetingPayout =
+    await this.meetingPayoutCalculationService.calculate(
+      String(body.payrollMonth),
+      Number(originalMeetingPayout.linkedUserId),
+    );
+
+  const normalizePayout = (payout: any) => {
+    if (!payout) return null;
+
+    return JSON.stringify({
+      policyId: payout.policyId,
+      category: payout.category,
+      eligibilityMet: payout.eligibilityMet,
+      qualifyingProjects: payout.qualifyingProjects,
+      qualifyingProjectIds: [...payout.qualifyingProjectIds]
+        .map(Number)
+        .sort((a, b) => a - b),
+      payableProjectIds: [...payout.payableProjectIds]
+        .map(Number)
+        .sort((a, b) => a - b),
+      verificationCounts: payout.verificationCounts,
+      eligibleMeetings: payout.eligibleMeetings,
+      payableMeetings: payout.payableMeetings,
+      payableProjects: payout.payableProjects,
+      amountPerMeeting: payout.amountPerMeeting,
+      amountPerProject: payout.amountPerProject,
+      meetingPayout: payout.meetingPayout,
+      projectIncentive: payout.projectIncentive,
+      totalPayout: payout.totalPayout,
+      payableMeetingGroupIds: [...payout.payableMeetingGroupIds]
+        .map(Number)
+        .sort((a, b) => a - b),
+      meetingDetails: payout.meetingDetails
+        .map((record: any) => ({
+          meetingGroupId: Number(record.meetingGroupId),
+          meetingId: Number(record.meetingId),
+          verificationId: Number(record.verificationId),
+          status: record.status,
+        }))
+        .sort(
+          (a: any, b: any) =>
+            a.meetingGroupId - b.meetingGroupId,
+        ),
+    });
+  };
+
+  if (
+    normalizePayout(originalMeetingPayout) !==
+    normalizePayout(latestMeetingPayout)
+  ) {
+    throw new BadRequestException(
+      'Meeting Manager payout changed during calculation. Please generate payroll again.',
+    );
+  }
+}
+
 const savedPayroll =
   await manager.save(
     payroll,
   );
 
-    const inspectionPayrollMonth =
+    const meetingPayout =
+        savedPayroll.calculationSnapshot
+          ?.meetingManagerPayout;
+
+      if (meetingPayout) {
+        const meetingGroupIds = new Set<number>(
+          meetingPayout.payableMeetingGroupIds.map(Number),
+        );
+
+        const payableMeetings =
+          meetingPayout.meetingDetails.filter(
+            (record: any) =>
+              meetingGroupIds.has(
+                Number(record.meetingGroupId),
+              ),
+          );
+
+        const payableProjectIds: number[] =
+          meetingPayout.payableProjectIds.map(Number);
+
+        if (
+          payableMeetings.length !==
+            Number(meetingPayout.payableMeetings) ||
+          payableProjectIds.length !==
+            Number(meetingPayout.payableProjects)
+        ) {
+          throw new BadRequestException(
+            'Meeting payout records do not match calculation',
+          );
+        }
+
+        const reservedMeetingIds: number[] = [];
+        const reservedProjectIds: number[] = [];
+
+        for (const record of payableMeetings) {
+          const rows = await manager.query(
+            `
+            INSERT INTO staff_meeting_payout_settlement (
+              "meetingGroupId",
+              "meetingId",
+              "verificationId",
+              "staffId",
+              "userId",
+              "policyId",
+              "payrollId",
+              "payrollMonth",
+              "categoryId",
+              "categoryName",
+              amount
+            )
+            VALUES (
+              $1, $2, $3, $4, $5, $6,
+              $7, $8, $9, $10, $11
+            )
+            ON CONFLICT DO NOTHING
+            RETURNING id
+            `,
+            [
+              Number(record.meetingGroupId),
+              Number(record.meetingId),
+              Number(record.verificationId),
+              savedPayroll.staffId,
+              meetingPayout.linkedUserId,
+              meetingPayout.policyId,
+              savedPayroll.id,
+              savedPayroll.payrollMonth,
+              meetingPayout.category.id,
+              meetingPayout.category.name,
+              meetingPayout.amountPerMeeting,
+            ],
+          );
+
+          if (rows.length !== 1) {
+            throw new BadRequestException(
+              'A meeting has already been reserved or paid. Generate payroll again.',
+            );
+          }
+
+          reservedMeetingIds.push(Number(rows[0].id));
+        }
+
+        for (const projectId of payableProjectIds) {
+          const rows = await manager.query(
+            `
+            INSERT INTO staff_meeting_project_payout_settlement (
+              "projectId",
+              "staffId",
+              "userId",
+              "policyId",
+              "payrollId",
+              "payrollMonth",
+              "projectMilestone",
+              "categoryId",
+              "categoryName",
+              amount
+            )
+            VALUES (
+              $1, $2, $3, $4, $5,
+              $6, $7, $8, $9, $10
+            )
+            ON CONFLICT DO NOTHING
+            RETURNING id
+            `,
+            [
+              projectId,
+              savedPayroll.staffId,
+              meetingPayout.linkedUserId,
+              meetingPayout.policyId,
+              savedPayroll.id,
+              savedPayroll.payrollMonth,
+              meetingPayout.projectMilestone,
+              meetingPayout.category.id,
+              meetingPayout.category.name,
+              meetingPayout.amountPerProject,
+            ],
+          );
+
+          if (rows.length !== 1) {
+            throw new BadRequestException(
+              'A project incentive has already been reserved or paid. Generate payroll again.',
+            );
+          }
+
+          reservedProjectIds.push(Number(rows[0].id));
+        }
+
+        savedPayroll.calculationSnapshot = {
+          ...savedPayroll.calculationSnapshot,
+
+          meetingPayoutReservation: {
+            payrollId: savedPayroll.id,
+            staffId: savedPayroll.staffId,
+            policyId: meetingPayout.policyId,
+
+            meetingSettlementIds:
+              reservedMeetingIds,
+
+            projectSettlementIds:
+              reservedProjectIds,
+
+            meetingPayout:
+              meetingPayout.meetingPayout,
+
+            projectIncentive:
+              meetingPayout.projectIncentive,
+
+            totalPayout:
+              meetingPayout.totalPayout,
+
+            reservedAt:
+              new Date().toISOString(),
+          },
+        };
+      }
+
+      const inspectionPayrollMonth =
       String(savedPayroll.payrollMonth);
 
     const inspectionMonthMatch =
@@ -6397,6 +6734,9 @@ async generatePayrollSalarySlipPdf(
   const calculationSnapshot =
     payroll.calculationSnapshot || {};
 
+  const meetingManagerPayout =
+    calculationSnapshot.meetingManagerPayout || null;
+
   const ruleSnapshot =
     payroll.ruleSnapshot || {};
 
@@ -6803,7 +7143,101 @@ async generatePayrollSalarySlipPdf(
   /*
    * RULE
    */
-  drawSectionTitle(
+  if (meetingManagerPayout) {
+    const payout = meetingManagerPayout;
+
+    drawSectionTitle('Meeting Manager Payout Policy');
+
+    drawKeyValue(
+      'Payout Mode',
+      'Meeting and Project Payout Only',
+    );
+
+    drawKeyValue(
+      'Policy Effective Month',
+      payout.policyEffectiveMonth || '-',
+    );
+
+    drawKeyValue(
+      'Achieved Category',
+      payout.category?.name || 'Not Eligible',
+    );
+
+    drawKeyValue(
+      'Minimum Projects Required',
+      payout.minimumQualifyingProjects,
+    );
+
+    drawKeyValue(
+      'Qualifying Projects',
+      payout.qualifyingProjects,
+    );
+
+    drawKeyValue(
+      'Project Milestone',
+      formatLabel(payout.projectMilestone),
+    );
+
+    if (payout.projectMilestone === 'PAYMENT_THRESHOLD') {
+      drawKeyValue(
+        'Minimum Project Payment',
+        `${payout.minimumPaymentPercentage}%`,
+      );
+    }
+
+    drawKeyValue(
+      'Meeting Month Basis',
+      formatLabel(payout.meetingMonthBasis),
+    );
+
+    drawSectionTitle('Meeting and Project Performance');
+
+    drawKeyValue(
+      'Total Verified Meetings',
+      payout.totalVerifiedMeetings,
+    );
+
+    drawKeyValue(
+      'Interested Meetings',
+      payout.verificationCounts?.INTERESTED || 0,
+    );
+
+    drawKeyValue(
+      'Not Interested Meetings',
+      payout.verificationCounts?.NOT_INTERESTED || 0,
+    );
+
+    drawKeyValue(
+      'Fake Meetings',
+      payout.verificationCounts?.FAKE || 0,
+    );
+
+    drawKeyValue(
+      'Eligible Meetings',
+      payout.eligibleMeetings,
+    );
+
+    drawKeyValue(
+      'Payable Meetings',
+      payout.payableMeetings,
+    );
+
+    drawKeyValue(
+      'Payable Projects',
+      payout.payableProjects,
+    );
+
+    drawKeyValue(
+      'Rate Per Meeting',
+      formatMoney(payout.amountPerMeeting),
+    );
+
+    drawKeyValue(
+      'Rate Per Project',
+      formatMoney(payout.amountPerProject),
+    );
+  } else {
+    drawSectionTitle(
     'Applied Payroll Rule',
   );
 
@@ -6852,6 +7286,7 @@ async generatePayrollSalarySlipPdf(
         0,
     )}%`,
   );
+  }
 
   /*
    * SALARY STATEMENT
@@ -6863,7 +7298,7 @@ async generatePayrollSalarySlipPdf(
   drawKeyValue(
     'Basic Salary',
     formatMoney(
-      payroll.basicSalary,
+      meetingManagerPayout ? 0 : payroll.basicSalary,
     ),
   );
 
@@ -6875,12 +7310,29 @@ async generatePayrollSalarySlipPdf(
     ).toFixed(2)}%`,
   );
 
-  drawKeyValue(
+  if (meetingManagerPayout) {
+    drawKeyValue(
+      'Meeting Payout',
+      formatMoney(meetingManagerPayout.meetingPayout),
+    );
+
+    drawKeyValue(
+      'Project Incentive',
+      formatMoney(meetingManagerPayout.projectIncentive),
+    );
+
+    drawKeyValue(
+      'Total Meeting and Project Payout',
+      formatMoney(meetingManagerPayout.totalPayout),
+    );
+  } else {
+    drawKeyValue(
   'Staff Incentive',
   formatMoney(
     payroll.incentiveAmount,
   ),
 );
+  }
 
 drawKeyValue(
   'Site Inspection Incentive',
@@ -7092,7 +7544,57 @@ if (payroll.status === 'APPROVED') {
   );
 }
 
-  Object.assign(payroll, {
+  const meetingManagerPayout =
+      payroll.calculationSnapshot?.meetingManagerPayout;
+
+    if (meetingManagerPayout) {
+      await this.validateMeetingPayoutReservations(
+        manager,
+        payroll,
+      );
+
+      if (
+        body.basicSalary !== undefined &&
+        Number(body.basicSalary) !==
+          Number(payroll.basicSalary)
+      ) {
+        throw new BadRequestException(
+          'Basic salary cannot be changed in a calculated Meeting Manager payout payroll. Generate a fresh payroll.',
+        );
+      }
+
+      if (
+        body.incentiveAmount !== undefined &&
+        Number(body.incentiveAmount) !==
+          Number(payroll.incentiveAmount)
+      ) {
+        throw new BadRequestException(
+          'Calculated meeting and project payout cannot be manually changed. Generate a fresh payroll.',
+        );
+      }
+    }
+
+    const applicableSalary = meetingManagerPayout
+      ? Number(
+          payroll.calculationSnapshot?.salaryAmount,
+        )
+      : Number(
+          body.basicSalary ?? payroll.basicSalary,
+        );
+
+    if (
+      meetingManagerPayout &&
+      (
+        !Number.isFinite(applicableSalary) ||
+        applicableSalary < 0
+      )
+    ) {
+      throw new BadRequestException(
+        'Invalid Meeting Manager salary calculation snapshot',
+      );
+    }
+
+    Object.assign(payroll, {
     basicSalary: Number(body.basicSalary ?? payroll.basicSalary),
     presentDays: Number(body.presentDays ?? payroll.presentDays),
     halfDays: Number(body.halfDays ?? payroll.halfDays),
@@ -7108,7 +7610,9 @@ if (payroll.status === 'APPROVED') {
 
   const monthDays = this.calculateMonthDays(payroll.payrollMonth);
   const perDaySalary =
-    monthDays > 0 ? Number(payroll.basicSalary || 0) / monthDays : 0;
+    monthDays > 0
+      ? applicableSalary / monthDays
+      : 0;
 
   payroll.attendanceDeduction =
     Number(payroll.absentDays || 0) * perDaySalary +
@@ -7123,7 +7627,7 @@ const siteInspectionIncentiveAmount =
   Number(payroll.siteInspectionIncentiveAmount || 0);
 
 payroll.grossSalary =
-  Number(payroll.basicSalary || 0) +
+  applicableSalary +
   Number(payroll.incentiveAmount || 0) +
   Number(payroll.otherAllowance || 0) +
   totalSolarMitraIncentive +
@@ -7136,6 +7640,15 @@ payroll.grossSalary =
   Number(payroll.penaltyAmount || 0) -
   Number(payroll.otherDeduction || 0) -
   Number(payroll.solarMitraRecoveryDeduction || 0);
+
+  if (
+    payroll.calculationSnapshot?.meetingManagerPayout &&
+    body.ownerOverrideNetSalary !== undefined
+  ) {
+    throw new BadRequestException(
+      'Manual net salary override is not allowed for Meeting Manager payout payroll',
+    );
+  }
 
   if (body.ownerOverrideNetSalary !== undefined) {
   payroll.ownerOverrideApplied = true;
@@ -7267,6 +7780,270 @@ private async validatePayrollInspectionIncentives(
   return records;
 }
 
+  private async validateMeetingPayoutReservations(
+    manager: EntityManager,
+    payroll: StaffPayroll,
+  ) {
+    const snapshot =
+      payroll.calculationSnapshot;
+
+    const payout =
+      snapshot?.meetingManagerPayout;
+
+    const reservation =
+      snapshot?.meetingPayoutReservation;
+
+    if (!payout && !reservation) {
+      return null;
+    }
+
+    if (!payout || !reservation) {
+      throw new BadRequestException(
+        'Meeting payout reservation snapshot is incomplete',
+      );
+    }
+
+    const validateRecords = async (
+      table: string,
+      expectedIds: number[],
+      expectedAmount: number,
+    ) => {
+      const rows = await manager.query(
+        `
+        SELECT
+          id,
+          "staffId",
+          "userId",
+          "policyId",
+          "payrollMonth",
+          "categoryId",
+          amount,
+          "settlementStatus"
+        FROM ${table}
+        WHERE "payrollId" = $1
+          AND "settlementStatus" IN (
+            'RESERVED', 'PAID'
+          )
+        ORDER BY id ASC
+        FOR UPDATE
+        `,
+        [payroll.id],
+      );
+
+      const actualIds = rows.map(
+        (row: any) => Number(row.id),
+      );
+
+      const sortedExpectedIds =
+        expectedIds.map(Number).sort(
+          (a, b) => a - b,
+        );
+
+      if (
+        JSON.stringify(actualIds) !==
+        JSON.stringify(sortedExpectedIds)
+      ) {
+        throw new BadRequestException(
+          'Meeting payout settlement records do not match payroll',
+        );
+      }
+
+      let totalPaise = 0;
+
+      for (const row of rows) {
+        if (
+          row.settlementStatus !== 'RESERVED' ||
+          Number(row.staffId) !== Number(payroll.staffId) ||
+          Number(row.userId) !== Number(payout.linkedUserId) ||
+          Number(row.policyId) !== Number(payout.policyId) ||
+          row.payrollMonth !== payroll.payrollMonth ||
+          row.categoryId !== payout.category?.id
+        ) {
+          throw new BadRequestException(
+            'Invalid meeting payout settlement record',
+          );
+        }
+
+        totalPaise += Math.round(
+          Number(row.amount) * 100,
+        );
+      }
+
+      if (
+        totalPaise !==
+        Math.round(Number(expectedAmount) * 100)
+      ) {
+        throw new BadRequestException(
+          'Meeting payout settlement amount mismatch',
+        );
+      }
+
+      return actualIds;
+    };
+
+    const meetingSettlementIds =
+      await validateRecords(
+        'staff_meeting_payout_settlement',
+        reservation.meetingSettlementIds,
+        payout.meetingPayout,
+      );
+
+    const projectSettlementIds =
+      await validateRecords(
+        'staff_meeting_project_payout_settlement',
+        reservation.projectSettlementIds,
+        payout.projectIncentive,
+      );
+
+    const expectedTotalPaise =
+      Math.round(Number(payout.meetingPayout) * 100) +
+      Math.round(Number(payout.projectIncentive) * 100);
+
+    if (
+      expectedTotalPaise !==
+        Math.round(Number(payout.totalPayout) * 100) ||
+      expectedTotalPaise !==
+        Math.round(Number(payroll.incentiveAmount) * 100)
+    ) {
+      throw new BadRequestException(
+        'Meeting Manager payroll payout amount mismatch',
+      );
+    }
+
+    return {
+      meetingSettlementIds,
+      projectSettlementIds,
+    };
+  }
+
+  private async transitionMeetingPayoutReservations(
+    manager: EntityManager,
+    payroll: StaffPayroll,
+    status: 'PAID' | 'RELEASED',
+    user: any,
+    reason?: string,
+  ) {
+    const reservation =
+      await this.validateMeetingPayoutReservations(
+        manager,
+        payroll,
+      );
+
+    if (!reservation) {
+      return;
+    }
+
+    const actorId = Number(
+      user?.id ||
+      user?.userId ||
+      user?.sub ||
+      0,
+    ) || null;
+
+    const transitionAt = new Date();
+
+    const transitionRecords = async (
+      table: string,
+      ids: number[],
+    ) => {
+      if (ids.length === 0) {
+        return;
+      }
+
+      const timestampColumn =
+        status === 'PAID'
+          ? 'paidAt'
+          : 'releasedAt';
+
+      const actorColumn =
+        status === 'PAID'
+          ? 'paidBy'
+          : 'releasedBy';
+
+      const rows = await manager.query(
+        `
+        WITH updated AS (
+          UPDATE ${table}
+          SET
+            "settlementStatus" = $1,
+            "${timestampColumn}" = $2,
+            "${actorColumn}" = $3
+          WHERE "payrollId" = $4
+            AND id = ANY($5::integer[])
+            AND "settlementStatus" = 'RESERVED'
+          RETURNING id
+        )
+        SELECT id FROM updated
+        `,
+        [
+          status,
+          transitionAt,
+          actorId,
+          payroll.id,
+          ids,
+        ],
+      );
+
+      if (rows.length !== ids.length) {
+        throw new BadRequestException(
+          'Meeting payout settlement transition failed',
+        );
+      }
+    };
+
+    await transitionRecords(
+      'staff_meeting_payout_settlement',
+      reservation.meetingSettlementIds,
+    );
+
+    await transitionRecords(
+      'staff_meeting_project_payout_settlement',
+      reservation.projectSettlementIds,
+    );
+
+    const snapshotKey =
+      status === 'PAID'
+        ? 'meetingPayoutSettlement'
+        : 'meetingPayoutRelease';
+
+    payroll.calculationSnapshot = {
+      ...payroll.calculationSnapshot,
+
+      [snapshotKey]: {
+        payrollId: payroll.id,
+        staffId: payroll.staffId,
+        payrollMonth: payroll.payrollMonth,
+
+        settlementStatus: status,
+
+        meetingSettlementIds:
+          reservation.meetingSettlementIds,
+
+        projectSettlementIds:
+          reservation.projectSettlementIds,
+
+        meetingCount:
+          reservation.meetingSettlementIds.length,
+
+        projectCount:
+          reservation.projectSettlementIds.length,
+
+        totalPayout:
+          Number(payroll.incentiveAmount || 0),
+
+        processedAt:
+          transitionAt.toISOString(),
+
+        processedBy: actorId,
+
+        processedByName:
+          user?.name || '',
+
+        reason: reason || '',
+      },
+    };
+  }
+
 async approvePayroll(
   id: number,
   body: any,
@@ -7312,6 +8089,11 @@ async approvePayroll(
         );
 
       await this.validatePayrollInspectionIncentives(
+        manager,
+        payroll,
+      );
+
+      await this.validateMeetingPayoutReservations(
         manager,
         payroll,
       );
@@ -7458,6 +8240,13 @@ payroll.calculationSnapshot = {
         },
       };
 
+      await this.transitionMeetingPayoutReservations(
+        manager,
+        payroll,
+        'PAID',
+        user,
+      );
+
       payroll.status = StaffPayrollStatus.PAID;
       payroll.paidAt = new Date();
       payroll.paidBy = user?.id || null;
@@ -7578,6 +8367,14 @@ async hidePayroll(
         },
       };
 
+      await this.transitionMeetingPayoutReservations(
+        manager,
+        payroll,
+        'RELEASED',
+        user,
+        body?.reason || '',
+      );
+
       payroll.isHidden = true;
 
       payroll.hiddenAt =
@@ -7675,6 +8472,15 @@ async restorePayroll(
       if (!payroll.isHidden) {
         throw new BadRequestException(
           'Payroll is already active',
+        );
+      }
+
+      if (
+        payroll.calculationSnapshot?.meetingManagerPayout ||
+        payroll.calculationSnapshot?.meetingPayoutReservation
+      ) {
+        throw new BadRequestException(
+          'Meeting Manager payout payroll cannot be restored. Generate a fresh payroll to recalculate eligible meetings and project incentives.',
         );
       }
 

@@ -1,3 +1,9 @@
+import { StaffMeetingPayoutReportService } from './staff-meeting-payout-report.service';
+import { StaffMeetingPayoutCalculationService } from './staff-meeting-payout-calculation.service';
+import { MeetingVerification } from '../meeting/meeting-verification.entity';
+import { MeetingAccountabilityModule } from '../meeting-accountability/meeting-accountability.module';
+import { StaffMeetingPayoutPolicyService } from './staff-meeting-payout-policy.service';
+import { StaffMeetingPayoutPolicy } from './staff-meeting-payout-policy.entity';
 import { StaffInspectionIncentive } from './staff-inspection-incentive.entity';
 import { StaffInspectionIncentivePolicy } from './staff-inspection-incentive-policy.entity';
 import { Module } from '@nestjs/common';
@@ -78,7 +84,10 @@ import {
 @Module({
   imports: [
     SolarMitraNetworkModule,
+    MeetingAccountabilityModule,
     TypeOrmModule.forFeature([
+      MeetingVerification,
+      StaffMeetingPayoutPolicy,
       StaffInspectionIncentivePolicy,
       StaffInspectionIncentive,
   Project,
@@ -122,6 +131,9 @@ CallLog,
   ],
   controllers: [StaffController, StaffSelfController, StaffBirthdayController],
   providers: [
+    StaffMeetingPayoutReportService,
+    StaffMeetingPayoutCalculationService,
+    StaffMeetingPayoutPolicyService,
   StaffService,
   StaffPayrollCalculatorService,
   StaffPayrollMetricCatalogueService,
