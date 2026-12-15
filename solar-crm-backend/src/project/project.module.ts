@@ -1,3 +1,5 @@
+import { StaffInspectionIncentivePolicy } from '../staff/staff-inspection-incentive-policy.entity';
+import { StaffInspectionIncentive } from '../staff/staff-inspection-incentive.entity';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Project } from './project.entity';
@@ -156,7 +158,9 @@ import { FinancialTransactionMappingHistory } from './financial-transaction-mapp
 @Module({
     imports: [
     SolarMitraNetworkModule,
-    TypeOrmModule.forFeature([Project, 
+    TypeOrmModule.forFeature([Project,
+      StaffInspectionIncentivePolicy,
+      StaffInspectionIncentive,
      ProjectInspection,
 ProjectInspectionDefect,
 ProjectInspectionPhoto,

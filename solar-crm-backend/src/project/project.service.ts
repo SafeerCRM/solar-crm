@@ -1,3 +1,6 @@
+import { StaffInspectionIncentive } from '../staff/staff-inspection-incentive.entity';
+import { StaffInspectionIncentivePolicy } from '../staff/staff-inspection-incentive-policy.entity';
+import { EntityManager as InspectionIncentiveEntityManager } from 'typeorm';
 import {
   Injectable,
   NotFoundException,
@@ -72363,6 +72366,129 @@ if (
   };
 }
 
+
+private async recordInspectionIncentive(
+  manager: InspectionIncentiveEntityManager,
+  inspectionId: number,
+  qualifiedAt: Date,
+): Promise<void> {
+  const inspection = await manager
+    .getRepository(ProjectInspection)
+    .findOne({
+      where: {
+        id: inspectionId,
+        isHidden: false,
+      },
+    });
+
+  if (
+    !inspection ||
+    inspection.status !== ProjectInspectionStatus.COMPLETED ||
+    !inspection.completedAt ||
+    !inspection.inspectionManagerId
+  ) {
+    return;
+  }
+
+  const roles = String(
+    inspection.inspectionManagerRole || '',
+  )
+    .split(',')
+    .map((role) => role.trim().toUpperCase());
+
+  const userId = Number(
+    inspection.inspectionManagerId,
+  );
+
+  const project = await manager
+    .getRepository(Project)
+    .findOne({
+      where: {
+        id: inspection.projectId,
+        isHidden: false,
+      },
+    });
+
+  if (!project) {
+    return;
+  }
+
+  const isInspectionManager =
+    roles.includes('INSPECTION_MANAGER');
+
+  const isProjectOwner =
+    Number(project.projectOwnerId) === userId;
+
+  if (!isInspectionManager && !isProjectOwner) {
+    return;
+  }
+
+  const findingsCount = await manager
+    .getRepository(ProjectInspectionDefect)
+    .count({
+      where: {
+        inspectionId: inspection.id,
+      },
+    });
+
+  if (!findingsCount) {
+    return;
+  }
+
+  const policy = await manager
+    .getRepository(StaffInspectionIncentivePolicy)
+    .createQueryBuilder('policy')
+    .where(
+      'policy."effectiveFrom" <= :qualifiedAt',
+      { qualifiedAt },
+    )
+    .orderBy('policy.effectiveFrom', 'DESC')
+    .getOne();
+
+  if (
+    !policy ||
+    !policy.isEnabled ||
+    !Number.isFinite(Number(policy.amountPerInspection)) ||
+    Number(policy.amountPerInspection) <= 0
+  ) {
+    return;
+  }
+
+  const staffMembers = await manager
+    .getRepository(StaffMember)
+    .find({
+      where: {
+        linkedUserId: userId,
+        isActive: true,
+        isHidden: false,
+      },
+      take: 2,
+    });
+
+  if (staffMembers.length !== 1) {
+    return;
+  }
+
+  await manager
+    .getRepository(StaffInspectionIncentive)
+    .createQueryBuilder()
+    .insert()
+    .into(StaffInspectionIncentive)
+    .values({
+      projectId: inspection.projectId,
+      inspectionId: inspection.id,
+      staffId: staffMembers[0].id,
+      userId,
+      policyId: policy.id,
+      qualifiedAsInspectionManager: isInspectionManager,
+      qualifiedAsProjectOwner: isProjectOwner,
+      amount: Number(policy.amountPerInspection),
+      earnedAt: qualifiedAt,
+    })
+    .onConflict('("projectId") DO NOTHING')
+    .execute();
+}
+
 async createProjectInspection(
   body: any,
   user: any,
@@ -72611,14 +72737,18 @@ async saveProjectInspectionDefects(
   user: any,
 ) {
 
+  return this.dataSource.transaction(async (manager) => {
+
   const inspection =
-    await this
-      .projectInspectionRepository
+    await manager.getRepository(ProjectInspection)
       .findOne({
         where: {
           id: inspectionId,
           isHidden: false,
         } as any,
+        lock: {
+          mode: 'pessimistic_write',
+        },
       });
 
   if (!inspection) {
@@ -72644,6 +72774,15 @@ async saveProjectInspectionDefects(
       'At least one inspection finding is required',
     );
   }
+
+  const existingFindingsCount =
+    await manager
+      .getRepository(ProjectInspectionDefect)
+      .count({
+        where: {
+          inspectionId: inspection.id,
+        },
+      });
 
   const savedFindings:
     ProjectInspectionDefect[] = [];
@@ -72761,8 +72900,7 @@ async saveProjectInspectionDefects(
     }
 
     const defect =
-      this
-        .projectInspectionDefectRepository
+      manager.getRepository(ProjectInspectionDefect)
         .create({
           inspectionId:
             inspection.id,
@@ -72793,8 +72931,7 @@ async saveProjectInspectionDefects(
         });
 
     savedFindings.push(
-      await this
-        .projectInspectionDefectRepository
+      await manager.getRepository(ProjectInspectionDefect)
         .save(defect),
     );
   }
@@ -72824,11 +72961,37 @@ async saveProjectInspectionDefects(
         .MINOR_DEFECT;
   }
 
-  await this
-    .projectInspectionRepository
+  await manager.getRepository(ProjectInspection)
     .save(inspection);
 
+  if (
+    existingFindingsCount === 0 &&
+    inspection.status === ProjectInspectionStatus.COMPLETED &&
+    inspection.completedAt
+  ) {
+    const qualifiedAt = new Date();
+
+    const completionPolicy = await manager
+      .getRepository(StaffInspectionIncentivePolicy)
+      .createQueryBuilder('policy')
+      .where(
+        'policy."effectiveFrom" <= :completedAt',
+        { completedAt: inspection.completedAt },
+      )
+      .orderBy('policy.effectiveFrom', 'DESC')
+      .getOne();
+
+    if (completionPolicy?.isEnabled) {
+      await this.recordInspectionIncentive(
+        manager,
+        inspection.id,
+        qualifiedAt,
+      );
+    }
+  }
+
   return savedFindings;
+  });
 }
 
 async getProjectInspectionHistory(
@@ -74396,9 +74559,10 @@ async updateInspectionDefect(
   user: any,
 ) {
 
+  return this.dataSource.transaction(async (manager) => {
+
   const defect =
-    await this
-      .projectInspectionDefectRepository
+    await manager.getRepository(ProjectInspectionDefect)
       .findOne({
         where: {
           id: defectId,
@@ -74415,6 +74579,33 @@ async updateInspectionDefect(
   Number(defect.projectId),
   user,
 );
+
+  const lockedInspection = await manager
+    .getRepository(ProjectInspection)
+    .findOne({
+      where: {
+        id: defect.inspectionId,
+      },
+      lock: {
+        mode: 'pessimistic_write',
+      },
+    });
+
+  const currentDefect = await manager
+    .getRepository(ProjectInspectionDefect)
+    .findOne({
+      where: {
+        id: defectId,
+      },
+    });
+
+  if (!currentDefect) {
+    throw new NotFoundException(
+      'Inspection defect not found',
+    );
+  }
+
+  Object.assign(defect, currentDefect);
 
   if (body?.qualityStatus) {
     const qualityStatus =
@@ -74543,13 +74734,11 @@ async updateInspectionDefect(
   }
 
   const savedDefect =
-    await this
-      .projectInspectionDefectRepository
+    await manager.getRepository(ProjectInspectionDefect)
       .save(defect);
 
   const inspectionDefects =
-    await this
-      .projectInspectionDefectRepository
+    await manager.getRepository(ProjectInspectionDefect)
       .find({
         where: {
           inspectionId:
@@ -74570,15 +74759,9 @@ async updateInspectionDefect(
           ProjectInspectionResolutionStatus.RESOLVED,
     );
 
-  const inspection =
-    await this
-      .projectInspectionRepository
-      .findOne({
-        where: {
-          id:
-            defect.inspectionId,
-        },
-      });
+  const inspection = lockedInspection;
+
+  let incentiveQualifiedAt: Date | null = null;
 
   if (inspection) {
     inspection.defectsFound =
@@ -74605,17 +74788,27 @@ async updateInspectionDefect(
       inspection.followUpRequired =
         false;
 
+      incentiveQualifiedAt = new Date();
+
       inspection.completedAt =
         inspection.completedAt ||
-        new Date();
+        incentiveQualifiedAt;
     }
 
-    await this
-      .projectInspectionRepository
+    await manager.getRepository(ProjectInspection)
       .save(inspection);
+
+    if (incentiveQualifiedAt) {
+      await this.recordInspectionIncentive(
+        manager,
+        inspection.id,
+        incentiveQualifiedAt,
+      );
+    }
   }
 
   return savedDefect;
+  });
 }
 
 async createInsurancePlan(

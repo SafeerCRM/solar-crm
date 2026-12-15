@@ -642,6 +642,42 @@ restoreHrSetting(
   return this.staffService.restoreHrSetting(Number(id), body, user);
 }
 
+@Roles('OWNER', 'HR_MANAGER')
+@Get('inspection-incentive-report')
+getInspectionIncentiveReport(
+  @Query() query: any,
+) {
+  return this.staffService
+    .getInspectionIncentiveReport(query);
+}
+
+@Roles('OWNER')
+@Get('inspection-incentive-policy')
+getInspectionIncentivePolicy() {
+  return this.staffService
+    .getInspectionIncentivePolicy();
+}
+
+@Roles('OWNER')
+@Get('inspection-incentive-policy/history')
+getInspectionIncentivePolicyHistory() {
+  return this.staffService
+    .getInspectionIncentivePolicyHistory();
+}
+
+@Roles('OWNER')
+@Post('inspection-incentive-policy')
+updateInspectionIncentivePolicy(
+  @Body() body: any,
+  @CurrentUser() user: any,
+) {
+  return this.staffService
+    .updateInspectionIncentivePolicy(
+      body,
+      user,
+    );
+}
+
 @Get('payroll-rules')
 listStaffPayrollRules(
   @Query() query: any,

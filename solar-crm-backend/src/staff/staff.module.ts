@@ -1,3 +1,5 @@
+import { StaffInspectionIncentive } from './staff-inspection-incentive.entity';
+import { StaffInspectionIncentivePolicy } from './staff-inspection-incentive-policy.entity';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { StaffMember } from './staff-member.entity';
@@ -77,6 +79,8 @@ import {
   imports: [
     SolarMitraNetworkModule,
     TypeOrmModule.forFeature([
+      StaffInspectionIncentivePolicy,
+      StaffInspectionIncentive,
   Project,
   ProjectPaymentReceipt,
   Meeting,

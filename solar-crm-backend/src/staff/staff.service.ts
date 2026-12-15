@@ -1,3 +1,8 @@
+import { Project as InspectionReportProject } from '../project/project.entity';
+import { ProjectInspection as InspectionReportProjectInspection } from '../project/project-inspection.entity';
+import { StaffInspectionIncentivePolicy } from './staff-inspection-incentive-policy.entity';
+import { EntityManager as InspectionPayrollEntityManager } from 'typeorm';
+import { StaffInspectionIncentive } from './staff-inspection-incentive.entity';
 import {
   BadRequestException,
   Injectable,
@@ -3513,6 +3518,600 @@ applyProjectPaymentQualificationTo,
   };
 }
 
+
+async getInspectionIncentiveReport(query: any) {
+  const manager = this.payrollRepo.manager;
+
+  if (manager.queryRunner?.isTransactionActive) {
+    return this.getInspectionIncentiveReportSnapshot(
+      query,
+      manager,
+    );
+  }
+
+  return manager.transaction(
+    'REPEATABLE READ',
+    async (transactionManager) => {
+      await transactionManager.query(
+        'SET TRANSACTION READ ONLY',
+      );
+
+      return this.getInspectionIncentiveReportSnapshot(
+        query,
+        transactionManager,
+      );
+    },
+  );
+}
+
+private async getInspectionIncentiveReportSnapshot(
+  query: any,
+  manager: InspectionPayrollEntityManager,
+) {
+  const parsePositiveInteger = (
+    value: any,
+    label: string,
+    fallback?: number,
+  ) => {
+    if (value === undefined || value === null || value === '') {
+      return fallback;
+    }
+
+    const number = Number(value);
+
+    if (!Number.isSafeInteger(number) || number <= 0) {
+      throw new BadRequestException(`Invalid ${label}`);
+    }
+
+    return number;
+  };
+
+  const page = parsePositiveInteger(query?.page, 'page', 1)!;
+
+  const limit = Math.min(
+    parsePositiveInteger(query?.limit, 'limit', 25)!,
+    100,
+  );
+
+  const staffId = parsePositiveInteger(
+    query?.staffId,
+    'staff ID',
+  );
+
+  const projectId = parsePositiveInteger(
+    query?.projectId,
+    'project ID',
+  );
+
+  const settlementStatus = String(
+    query?.settlementStatus || '',
+  ).trim().toUpperCase();
+
+  const inspectorRole = String(
+    query?.inspectorRole || '',
+  ).trim().toUpperCase();
+
+  const search = String(query?.search || '').trim();
+
+  const month = String(query?.month || '').trim();
+
+  const fromDate = String(query?.fromDate || '').trim();
+
+  const toDate = String(query?.toDate || '').trim();
+
+  if (
+    settlementStatus &&
+    !['EARNED', 'RESERVED', 'PAID'].includes(settlementStatus)
+  ) {
+    throw new BadRequestException('Invalid settlement status');
+  }
+
+  if (
+    inspectorRole &&
+    !['INSPECTION_MANAGER', 'PROJECT_OWNER'].includes(inspectorRole)
+  ) {
+    throw new BadRequestException('Invalid inspector role');
+  }
+
+  if (search.length > 150) {
+    throw new BadRequestException('Search cannot exceed 150 characters');
+  }
+
+  if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    throw new BadRequestException('Invalid earning month');
+  }
+
+  const parseDate = (value: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      throw new BadRequestException('Invalid date format');
+    }
+
+    const date = new Date(`${value}T00:00:00.000Z`);
+
+    if (
+      Number.isNaN(date.getTime()) ||
+      date.toISOString().slice(0, 10) !== value
+    ) {
+      throw new BadRequestException('Invalid calendar date');
+    }
+
+    return date;
+  };
+
+  if (month && (fromDate || toDate)) {
+    throw new BadRequestException(
+      'Use either earning month or custom date range',
+    );
+  }
+
+  if (fromDate && toDate && fromDate > toDate) {
+    throw new BadRequestException(
+      'From date cannot be after to date',
+    );
+  }
+
+  const istOffsetMs = 330 * 60 * 1000;
+
+  const qb = manager
+    .getRepository(StaffInspectionIncentive)
+    .createQueryBuilder('incentive')
+    .leftJoin(
+      StaffMember,
+      'staff',
+      'staff.id = incentive."staffId"',
+    )
+    .leftJoin(
+      InspectionReportProject,
+      'project',
+      'project.id = incentive."projectId"',
+    )
+    .leftJoin(
+      InspectionReportProjectInspection,
+      'inspection',
+      'inspection.id = incentive."inspectionId"',
+    )
+    .leftJoin(
+      StaffPayroll,
+      'payroll',
+      'payroll.id = incentive."payrollId"',
+    );
+
+  if (staffId) {
+    qb.andWhere(
+      'incentive."staffId" = :staffId',
+      { staffId },
+    );
+  }
+
+  if (projectId) {
+    qb.andWhere(
+      'incentive."projectId" = :projectId',
+      { projectId },
+    );
+  }
+
+  if (settlementStatus) {
+    qb.andWhere(
+      'incentive."settlementStatus" = :settlementStatus',
+      { settlementStatus },
+    );
+  }
+
+  if (inspectorRole === 'INSPECTION_MANAGER') {
+    qb.andWhere(
+      'incentive."qualifiedAsInspectionManager" = TRUE',
+    );
+  }
+
+  if (inspectorRole === 'PROJECT_OWNER') {
+    qb.andWhere(
+      'incentive."qualifiedAsProjectOwner" = TRUE',
+    );
+  }
+
+  if (search) {
+    qb.andWhere(
+      `(
+        COALESCE(staff."fullName", '') ILIKE :search
+        OR COALESCE(staff."employeeCode", '') ILIKE :search
+        OR COALESCE(project."customerName", '') ILIKE :search
+        OR COALESCE(project."electricityKNumber", '') ILIKE :search
+        OR CAST(incentive."projectId" AS TEXT) = :exactSearch
+      )`,
+      {
+        search: `%${search}%`,
+        exactSearch: search,
+      },
+    );
+  }
+
+  if (month) {
+    const [year, monthNumber] = month.split('-').map(Number);
+
+    const monthStart = new Date(
+      Date.UTC(year, monthNumber - 1, 1) - istOffsetMs,
+    );
+
+    const monthEnd = new Date(
+      Date.UTC(year, monthNumber, 1) - istOffsetMs,
+    );
+
+    qb.andWhere(
+      'incentive."earnedAt" >= :monthStart',
+      { monthStart },
+    );
+
+    qb.andWhere(
+      'incentive."earnedAt" < :monthEnd',
+      { monthEnd },
+    );
+  }
+
+  if (fromDate) {
+    const start = new Date(
+      parseDate(fromDate).getTime() - istOffsetMs,
+    );
+
+    qb.andWhere(
+      'incentive."earnedAt" >= :start',
+      { start },
+    );
+  }
+
+  if (toDate) {
+    const end = new Date(
+      parseDate(toDate).getTime() +
+      24 * 60 * 60 * 1000 -
+      istOffsetMs,
+    );
+
+    qb.andWhere(
+      'incentive."earnedAt" < :end',
+      { end },
+    );
+  }
+
+  const summaryRaw = await qb.clone()
+    .select('COUNT(*)', 'totalInspections')
+    .addSelect(
+      'COALESCE(SUM(incentive.amount), 0)',
+      'totalAmount',
+    )
+    .addSelect(
+      `COUNT(*) FILTER (
+        WHERE incentive."settlementStatus" = 'EARNED'
+      )`,
+      'earnedCount',
+    )
+    .addSelect(
+      `COALESCE(SUM(incentive.amount) FILTER (
+        WHERE incentive."settlementStatus" = 'EARNED'
+      ), 0)`,
+      'earnedAmount',
+    )
+    .addSelect(
+      `COUNT(*) FILTER (
+        WHERE incentive."settlementStatus" = 'RESERVED'
+      )`,
+      'reservedCount',
+    )
+    .addSelect(
+      `COALESCE(SUM(incentive.amount) FILTER (
+        WHERE incentive."settlementStatus" = 'RESERVED'
+      ), 0)`,
+      'reservedAmount',
+    )
+    .addSelect(
+      `COUNT(*) FILTER (
+        WHERE incentive."settlementStatus" = 'PAID'
+      )`,
+      'paidCount',
+    )
+    .addSelect(
+      `COALESCE(SUM(incentive.amount) FILTER (
+        WHERE incentive."settlementStatus" = 'PAID'
+      ), 0)`,
+      'paidAmount',
+    )
+    .getRawOne();
+
+  const summary = {
+    totalInspections: Number(summaryRaw?.totalInspections || 0),
+    totalAmount: Number(summaryRaw?.totalAmount || 0),
+    earnedCount: Number(summaryRaw?.earnedCount || 0),
+    earnedAmount: Number(summaryRaw?.earnedAmount || 0),
+    reservedCount: Number(summaryRaw?.reservedCount || 0),
+    reservedAmount: Number(summaryRaw?.reservedAmount || 0),
+    paidCount: Number(summaryRaw?.paidCount || 0),
+    paidAmount: Number(summaryRaw?.paidAmount || 0),
+  };
+
+  const employeeRows = await qb.clone()
+    .select('incentive."staffId"', 'staffId')
+    .addSelect('staff."fullName"', 'staffName')
+    .addSelect('staff."employeeCode"', 'employeeCode')
+    .addSelect('staff."staffRole"', 'staffRole')
+    .addSelect('COUNT(*)', 'inspectionCount')
+    .addSelect(
+      'COALESCE(SUM(incentive.amount), 0)',
+      'totalAmount',
+    )
+    .addSelect(
+      `COALESCE(SUM(incentive.amount) FILTER (
+        WHERE incentive."settlementStatus" = 'EARNED'
+      ), 0)`,
+      'earnedAmount',
+    )
+    .addSelect(
+      `COALESCE(SUM(incentive.amount) FILTER (
+        WHERE incentive."settlementStatus" = 'RESERVED'
+      ), 0)`,
+      'reservedAmount',
+    )
+    .addSelect(
+      `COALESCE(SUM(incentive.amount) FILTER (
+        WHERE incentive."settlementStatus" = 'PAID'
+      ), 0)`,
+      'paidAmount',
+    )
+    .groupBy('incentive."staffId"')
+    .addGroupBy('staff."fullName"')
+    .addGroupBy('staff."employeeCode"')
+    .addGroupBy('staff."staffRole"')
+    .orderBy('SUM(incentive.amount)', 'DESC')
+    .addOrderBy('incentive."staffId"', 'ASC')
+    .getRawMany();
+
+  const employeeSummary = employeeRows.map((row) => ({
+    ...row,
+    staffId: Number(row.staffId),
+    inspectionCount: Number(row.inspectionCount || 0),
+    totalAmount: Number(row.totalAmount || 0),
+    earnedAmount: Number(row.earnedAmount || 0),
+    reservedAmount: Number(row.reservedAmount || 0),
+    paidAmount: Number(row.paidAmount || 0),
+  }));
+
+  const rows = await qb.clone()
+    .select('incentive.id', 'id')
+    .addSelect('incentive."projectId"', 'projectId')
+    .addSelect('incentive."inspectionId"', 'inspectionId')
+    .addSelect('incentive."staffId"', 'staffId')
+    .addSelect('incentive."userId"', 'userId')
+    .addSelect('incentive."policyId"', 'policyId')
+    .addSelect(
+      'incentive."qualifiedAsInspectionManager"',
+      'qualifiedAsInspectionManager',
+    )
+    .addSelect(
+      'incentive."qualifiedAsProjectOwner"',
+      'qualifiedAsProjectOwner',
+    )
+    .addSelect('incentive.amount', 'amount')
+    .addSelect('incentive."earnedAt"', 'earnedAt')
+    .addSelect('incentive."settlementStatus"', 'settlementStatus')
+    .addSelect('incentive."payrollId"', 'payrollId')
+    .addSelect('incentive."reservedAt"', 'reservedAt')
+    .addSelect('incentive."paidAt"', 'paidAt')
+    .addSelect('staff."fullName"', 'staffName')
+    .addSelect('staff."employeeCode"', 'employeeCode')
+    .addSelect('staff."staffRole"', 'staffRole')
+    .addSelect('staff."branchName"', 'staffBranch')
+    .addSelect('project."customerName"', 'customerName')
+    .addSelect('project.city', 'projectCity')
+    .addSelect('project."branchName"', 'projectBranch')
+    .addSelect('project."electricityKNumber"', 'kNumber')
+    .addSelect('project."projectOwnerName"', 'projectOwnerName')
+    .addSelect('inspection."inspectionManagerName"', 'inspectorName')
+    .addSelect('inspection."inspectionManagerRole"', 'inspectorRole')
+    .addSelect('inspection."completedAt"', 'inspectionCompletedAt')
+    .addSelect('payroll."payrollMonth"', 'payrollMonth')
+    .addSelect('payroll.status', 'payrollStatus')
+    .orderBy('incentive."earnedAt"', 'DESC')
+    .addOrderBy('incentive.id', 'DESC')
+    .offset((page - 1) * limit)
+    .limit(limit)
+    .getRawMany();
+
+  return {
+    data: rows.map((row) => ({
+      ...row,
+      amount: Number(row.amount || 0),
+    })),
+    summary,
+    employeeSummary,
+    total: summary.totalInspections,
+    page,
+    limit,
+    totalPages: Math.max(
+      1,
+      Math.ceil(summary.totalInspections / limit),
+    ),
+    timezone: 'Asia/Kolkata',
+  };
+}
+
+async getInspectionIncentivePolicy() {
+  const policy = await this.payrollRepo.manager
+    .getRepository(StaffInspectionIncentivePolicy)
+    .createQueryBuilder('policy')
+    .where(
+      'policy."effectiveFrom" <= CURRENT_TIMESTAMP',
+    )
+    .orderBy('policy.effectiveFrom', 'DESC')
+    .addOrderBy('policy.id', 'DESC')
+    .getOne();
+
+  return {
+    id: policy?.id ?? null,
+    isEnabled: policy?.isEnabled ?? false,
+    amountPerInspection: Number(
+      policy?.amountPerInspection ?? 125,
+    ),
+    effectiveFrom: policy?.effectiveFrom ?? null,
+    createdBy: policy?.createdBy ?? null,
+    createdByName: policy?.createdByName ?? null,
+    remarks: policy?.remarks ?? null,
+    createdAt: policy?.createdAt ?? null,
+  };
+}
+
+async getInspectionIncentivePolicyHistory() {
+  const policies = await this.payrollRepo.manager
+    .getRepository(StaffInspectionIncentivePolicy)
+    .find({
+      order: {
+        effectiveFrom: 'DESC',
+        id: 'DESC',
+      },
+    });
+
+  return policies.map((policy) => ({
+    ...policy,
+    amountPerInspection: Number(
+      policy.amountPerInspection,
+    ),
+  }));
+}
+
+async updateInspectionIncentivePolicy(
+  body: any,
+  user: any,
+) {
+  if (typeof body?.isEnabled !== 'boolean') {
+    throw new BadRequestException(
+      'isEnabled must be true or false',
+    );
+  }
+
+  const rawAmount = body?.amountPerInspection;
+
+  if (
+    (
+      typeof rawAmount !== 'number' &&
+      typeof rawAmount !== 'string'
+    ) ||
+    !/^\d+(\.\d{1,2})?$/.test(
+      String(rawAmount).trim(),
+    )
+  ) {
+    throw new BadRequestException(
+      'Enter a valid inspection incentive amount with up to two decimal places',
+    );
+  }
+
+  const amount = Number(rawAmount);
+
+  if (
+    !Number.isFinite(amount) ||
+    amount <= 0 ||
+    amount > 9999999999.99
+  ) {
+    throw new BadRequestException(
+      'Inspection incentive amount must be positive and within the supported range',
+    );
+  }
+
+  const remarks =
+    typeof body?.remarks === 'string'
+      ? body.remarks.trim()
+      : '';
+
+  if (remarks.length > 1000) {
+    throw new BadRequestException(
+      'Remarks cannot exceed 1000 characters',
+    );
+  }
+
+  const createdBy = Number(
+    user?.id ||
+    user?.userId ||
+    user?.sub ||
+    0,
+  );
+
+  if (
+    !Number.isInteger(createdBy) ||
+    createdBy <= 0
+  ) {
+    throw new BadRequestException(
+      'Valid policy modification user is required',
+    );
+  }
+
+  return this.payrollRepo.manager.transaction(
+    async (manager) => {
+      await manager.query(
+        'SELECT pg_advisory_xact_lock(731602, 1)',
+      );
+
+      const repository = manager.getRepository(
+        StaffInspectionIncentivePolicy,
+      );
+
+      const latestPolicy = await repository.findOne({
+        where: {},
+        order: {
+          effectiveFrom: 'DESC',
+          id: 'DESC',
+        },
+      });
+
+      const clockRows = await manager.query(
+        'SELECT clock_timestamp() AS now',
+      );
+
+      const effectiveFrom = new Date(
+        clockRows[0].now,
+      );
+
+      if (
+        latestPolicy &&
+        new Date(latestPolicy.effectiveFrom).getTime() >=
+          effectiveFrom.getTime()
+      ) {
+        throw new BadRequestException(
+          'Policy effective date conflict. Please retry.',
+        );
+      }
+
+      if (
+        latestPolicy &&
+        latestPolicy.isEnabled === body.isEnabled &&
+        Number(latestPolicy.amountPerInspection) === amount
+      ) {
+        return {
+          ...latestPolicy,
+          amountPerInspection: amount,
+          changed: false,
+        };
+      }
+
+      const policy = repository.create({
+        isEnabled: body.isEnabled,
+        amountPerInspection: amount,
+        effectiveFrom,
+        createdBy,
+        createdByName: String(
+          user?.name || '',
+        ),
+        remarks: remarks || null,
+      });
+
+      const savedPolicy =
+        await repository.save(policy);
+
+      return {
+        ...savedPolicy,
+        amountPerInspection: Number(
+          savedPolicy.amountPerInspection,
+        ),
+        changed: true,
+      };
+    },
+  );
+}
+
 async listStaffPayrollRules(
   query: any,
 ) {
@@ -5310,6 +5909,181 @@ const savedPayroll =
     payroll,
   );
 
+    const inspectionPayrollMonth =
+      String(savedPayroll.payrollMonth);
+
+    const inspectionMonthMatch =
+      /^(\d{4})-(0[1-9]|1[0-2])$/.exec(
+        inspectionPayrollMonth,
+      );
+
+    if (!inspectionMonthMatch) {
+      throw new BadRequestException(
+        'Invalid payroll month for inspection incentive',
+      );
+    }
+
+    const inspectionYear =
+      Number(inspectionMonthMatch[1]);
+
+    const inspectionMonth =
+      Number(inspectionMonthMatch[2]);
+
+    const istOffsetMs =
+      330 * 60 * 1000;
+
+    const inspectionMonthStart = new Date(
+      Date.UTC(
+        inspectionYear,
+        inspectionMonth - 1,
+        1,
+      ) - istOffsetMs,
+    );
+
+    const inspectionMonthEnd = new Date(
+      Date.UTC(
+        inspectionYear,
+        inspectionMonth,
+        1,
+      ) - istOffsetMs,
+    );
+
+    const inspectionIncentiveRecords =
+      await manager
+        .getRepository(StaffInspectionIncentive)
+        .createQueryBuilder('incentive')
+        .where(
+          'incentive."staffId" = :staffId',
+          { staffId: savedPayroll.staffId },
+        )
+        .andWhere(
+          'incentive."settlementStatus" = :settlementStatus',
+          { settlementStatus: 'EARNED' },
+        )
+        .andWhere(
+          'incentive."payrollId" IS NULL',
+        )
+        .andWhere(
+          'incentive."earnedAt" < :monthEnd',
+          { monthEnd: inspectionMonthEnd },
+        )
+        .orderBy('incentive.earnedAt', 'ASC')
+        .addOrderBy('incentive.id', 'ASC')
+        .setLock('pessimistic_write')
+        .getMany();
+
+    if (inspectionIncentiveRecords.length > 0) {
+      const inspectionReservedAt = new Date();
+
+      for (const record of inspectionIncentiveRecords) {
+        record.settlementStatus = 'RESERVED';
+        record.payrollId = savedPayroll.id;
+        record.reservedAt = inspectionReservedAt;
+      }
+
+      await manager
+        .getRepository(StaffInspectionIncentive)
+        .save(inspectionIncentiveRecords);
+    }
+
+    const siteInspectionIncentiveAmount =
+      Number(
+        inspectionIncentiveRecords
+          .reduce(
+            (total, record) =>
+              total + Number(record.amount || 0),
+            0,
+          )
+          .toFixed(2),
+      );
+
+    savedPayroll.siteInspectionIncentiveAmount =
+      siteInspectionIncentiveAmount;
+
+    savedPayroll.grossSalary = Number(
+      (
+        Number(savedPayroll.grossSalary || 0) +
+        siteInspectionIncentiveAmount
+      ).toFixed(2),
+    );
+
+    savedPayroll.netSalary = Number(
+      (
+        Number(savedPayroll.netSalary || 0) +
+        siteInspectionIncentiveAmount
+      ).toFixed(2),
+    );
+
+    savedPayroll.calculationSnapshot = {
+      ...(savedPayroll.calculationSnapshot || {}),
+
+      siteInspectionIncentives: {
+        payrollMonth: inspectionPayrollMonth,
+        timezone: 'Asia/Kolkata',
+        totalInspections:
+          inspectionIncentiveRecords.length,
+
+        currentMonthInspections:
+          inspectionIncentiveRecords.filter(
+            (record) =>
+              new Date(record.earnedAt).getTime() >=
+              inspectionMonthStart.getTime(),
+          ).length,
+
+        carryForwardInspections:
+          inspectionIncentiveRecords.filter(
+            (record) =>
+              new Date(record.earnedAt).getTime() <
+              inspectionMonthStart.getTime(),
+          ).length,
+
+        currentMonthAmount: Number(
+          inspectionIncentiveRecords
+            .filter(
+              (record) =>
+                new Date(record.earnedAt).getTime() >=
+                inspectionMonthStart.getTime(),
+            )
+            .reduce(
+              (total, record) =>
+                total + Number(record.amount),
+              0,
+            )
+            .toFixed(2),
+        ),
+
+        carryForwardAmount: Number(
+          inspectionIncentiveRecords
+            .filter(
+              (record) =>
+                new Date(record.earnedAt).getTime() <
+                inspectionMonthStart.getTime(),
+            )
+            .reduce(
+              (total, record) =>
+                total + Number(record.amount),
+              0,
+            )
+            .toFixed(2),
+        ),
+        totalIncentiveAmount:
+          siteInspectionIncentiveAmount,
+        records: inspectionIncentiveRecords.map(
+          (record) => ({
+            id: record.id,
+            projectId: record.projectId,
+            inspectionId: record.inspectionId,
+            staffId: record.staffId,
+            userId: record.userId,
+            policyId: record.policyId,
+            amount: Number(record.amount),
+            earnedAt: record.earnedAt,
+          }),
+        ),
+        calculatedAt: new Date().toISOString(),
+      },
+    };
+
     const solarMitraIncentives =
       await this.solarMitraNetworkService
         .reservePayrollIncentives(
@@ -6109,6 +6883,13 @@ async generatePayrollSalarySlipPdf(
 );
 
 drawKeyValue(
+  'Site Inspection Incentive',
+  formatMoney(
+    payroll.siteInspectionIncentiveAmount || 0,
+  ),
+);
+
+drawKeyValue(
   'Solar Mitra Creator Incentive',
   formatMoney(
     payroll.solarMitraCreatorIncentiveAmount,
@@ -6182,7 +6963,7 @@ drawKeyValue(
     payroll.ownerOverrideApplied
   ) {
     drawKeyValue(
-  'Owner Override (Excl. Solar Mitra)',
+  'Owner Override (Excl. SM & Inspection)',
   formatMoney(
     payroll.ownerOverrideNetSalary,
   ),
@@ -6338,11 +7119,15 @@ if (payroll.status === 'APPROVED') {
   Number(payroll.solarMitraProjectIncentiveAmount || 0) +
   Number(payroll.solarMitraNetworkIncentiveAmount || 0);
 
+const siteInspectionIncentiveAmount =
+  Number(payroll.siteInspectionIncentiveAmount || 0);
+
 payroll.grossSalary =
   Number(payroll.basicSalary || 0) +
   Number(payroll.incentiveAmount || 0) +
   Number(payroll.otherAllowance || 0) +
-  totalSolarMitraIncentive;
+  totalSolarMitraIncentive +
+  siteInspectionIncentiveAmount;
 
   payroll.netSalary =
   Number(payroll.grossSalary || 0) -
@@ -6366,7 +7151,8 @@ if (payroll.ownerOverrideApplied) {
   payroll.netSalary = Number(
     (
       Number(payroll.ownerOverrideNetSalary || 0) +
-      totalSolarMitraIncentive -
+      totalSolarMitraIncentive +
+      siteInspectionIncentiveAmount -
       Number(payroll.solarMitraRecoveryDeduction || 0)
     ).toFixed(2),
   );
@@ -6375,6 +7161,110 @@ if (payroll.ownerOverrideApplied) {
         return manager.save(payroll);
     },
   );
+}
+
+private async validatePayrollInspectionIncentives(
+  manager: InspectionPayrollEntityManager,
+  payroll: StaffPayroll,
+): Promise<StaffInspectionIncentive[]> {
+  const records = await manager
+    .getRepository(StaffInspectionIncentive)
+    .createQueryBuilder('incentive')
+    .where(
+      'incentive."payrollId" = :payrollId',
+      { payrollId: payroll.id },
+    )
+    .orderBy('incentive.id', 'ASC')
+    .setLock('pessimistic_write')
+    .getMany();
+
+  const invalidRecords = records.some(
+    (record) =>
+      Number(record.staffId) !== Number(payroll.staffId) ||
+      record.settlementStatus !== 'RESERVED' ||
+      !record.reservedAt ||
+      record.paidAt !== null,
+  );
+
+  if (invalidRecords) {
+    throw new BadRequestException(
+      'Invalid site inspection incentive reservation for this payroll',
+    );
+  }
+
+  const reservedAmount = Number(
+    records
+      .reduce(
+        (total, record) =>
+          total + Number(record.amount || 0),
+        0,
+      )
+      .toFixed(2),
+  );
+
+  const payrollAmount = Number(
+    Number(
+      payroll.siteInspectionIncentiveAmount || 0,
+    ).toFixed(2),
+  );
+
+  if (reservedAmount !== payrollAmount) {
+    throw new BadRequestException(
+      'Site inspection incentive amount does not match payroll. Generate a fresh payroll.',
+    );
+  }
+
+  const snapshot: any =
+    payroll.calculationSnapshot || {};
+
+  const inspectionSnapshot =
+    snapshot.siteInspectionIncentives;
+
+  const snapshotRecords =
+    Array.isArray(inspectionSnapshot?.records)
+      ? inspectionSnapshot.records
+      : [];
+
+  const normalizeRecords = (items: any[]) =>
+    JSON.stringify(
+      items
+        .map((item) => ({
+          id: Number(item.id),
+          projectId: Number(item.projectId),
+          inspectionId: Number(item.inspectionId),
+          staffId: Number(item.staffId),
+          userId: Number(item.userId),
+          policyId: Number(item.policyId),
+          amount: Number(item.amount),
+          earnedAt: new Date(item.earnedAt).toISOString(),
+        }))
+        .sort((a, b) => a.id - b.id),
+    );
+
+  if (
+    normalizeRecords(records) !==
+    normalizeRecords(snapshotRecords)
+  ) {
+    throw new BadRequestException(
+      'Site inspection incentive records do not match payroll snapshot',
+    );
+  }
+
+  if (
+    inspectionSnapshot &&
+    (
+      Number(inspectionSnapshot.totalInspections) !==
+        records.length ||
+      Number(inspectionSnapshot.totalIncentiveAmount) !==
+        reservedAmount
+    )
+  ) {
+    throw new BadRequestException(
+      'Site inspection incentive snapshot totals do not match payroll',
+    );
+  }
+
+  return records;
 }
 
 async approvePayroll(
@@ -6420,6 +7310,11 @@ async approvePayroll(
           manager,
           payroll,
         );
+
+      await this.validatePayrollInspectionIncentives(
+        manager,
+        payroll,
+      );
 
       payroll.status = 'APPROVED' as any;
 
@@ -6503,6 +7398,66 @@ payroll.calculationSnapshot = {
   solarMitraSettlement,
 };
 
+      const inspectionIncentiveRecords =
+        await this.validatePayrollInspectionIncentives(
+          manager,
+          payroll,
+        );
+
+      const inspectionPaidAt = new Date();
+
+      const inspectionPaidBy =
+        Number(
+          user?.id ||
+          user?.userId ||
+          user?.sub ||
+          0,
+        ) || null;
+
+      if (inspectionIncentiveRecords.length > 0) {
+        for (const record of inspectionIncentiveRecords) {
+          record.settlementStatus = 'PAID';
+          record.paidAt = inspectionPaidAt;
+          record.paidBy = inspectionPaidBy;
+        }
+
+        await manager
+          .getRepository(StaffInspectionIncentive)
+          .save(inspectionIncentiveRecords);
+      }
+
+      payroll.calculationSnapshot = {
+        ...(payroll.calculationSnapshot || {}),
+
+        siteInspectionSettlement: {
+          payrollId: payroll.id,
+          staffId: payroll.staffId,
+          payrollMonth: payroll.payrollMonth,
+
+          settledCount:
+            inspectionIncentiveRecords.length,
+
+          settledAmount:
+            Number(
+              payroll.siteInspectionIncentiveAmount || 0,
+            ),
+
+          incentiveIds:
+            inspectionIncentiveRecords.map(
+              (record) => record.id,
+            ),
+
+          settledAt:
+            inspectionPaidAt.toISOString(),
+
+          settledBy:
+            inspectionPaidBy,
+
+          settledByName:
+            user?.name || '',
+        },
+      };
+
       payroll.status = StaffPayrollStatus.PAID;
       payroll.paidAt = new Date();
       payroll.paidBy = user?.id || null;
@@ -6561,6 +7516,68 @@ async hidePayroll(
           manager,
           payroll,
         );
+      const inspectionIncentiveRecords =
+        await this.validatePayrollInspectionIncentives(
+          manager,
+          payroll,
+        );
+
+      const inspectionReleasedAt = new Date();
+
+      if (inspectionIncentiveRecords.length > 0) {
+        for (const record of inspectionIncentiveRecords) {
+          record.settlementStatus = 'EARNED';
+          record.payrollId = null;
+          record.reservedAt = null;
+          record.paidAt = null;
+          record.paidBy = null;
+        }
+
+        await manager
+          .getRepository(StaffInspectionIncentive)
+          .save(inspectionIncentiveRecords);
+      }
+
+      payroll.calculationSnapshot = {
+        ...(payroll.calculationSnapshot || {}),
+
+        siteInspectionRelease: {
+          payrollId: payroll.id,
+          staffId: payroll.staffId,
+          payrollMonth: payroll.payrollMonth,
+
+          releasedCount:
+            inspectionIncentiveRecords.length,
+
+          releasedAmount:
+            Number(
+              payroll.siteInspectionIncentiveAmount || 0,
+            ),
+
+          incentiveIds:
+            inspectionIncentiveRecords.map(
+              (record) => record.id,
+            ),
+
+          releasedAt:
+            inspectionReleasedAt.toISOString(),
+
+          releasedBy:
+            Number(
+              user?.id ||
+              user?.userId ||
+              user?.sub ||
+              0,
+            ) || null,
+
+          releasedByName:
+            user?.name || '',
+
+          reason:
+            body?.reason || '',
+        },
+      };
+
       payroll.isHidden = true;
 
       payroll.hiddenAt =
@@ -6675,6 +7692,56 @@ async restorePayroll(
           'Payroll containing Solar Mitra incentives cannot be restored. Generate a fresh payroll to recalculate incentives and recovery deductions.',
         );
       }
+
+      const inspectionSnapshot: any =
+        payroll.calculationSnapshot || {};
+
+      const hasSiteInspectionIncentives =
+        Number(
+          payroll.siteInspectionIncentiveAmount || 0,
+        ) !== 0 ||
+        Number(
+          inspectionSnapshot
+            ?.siteInspectionIncentives
+            ?.totalInspections || 0,
+        ) > 0 ||
+        Number(
+          inspectionSnapshot
+            ?.siteInspectionRelease
+            ?.releasedCount || 0,
+        ) > 0 ||
+        (
+          Array.isArray(
+            inspectionSnapshot
+              ?.siteInspectionIncentives
+              ?.records,
+          ) &&
+          inspectionSnapshot
+            .siteInspectionIncentives
+            .records.length > 0
+        );
+
+      if (hasSiteInspectionIncentives) {
+        throw new BadRequestException(
+          'Payroll containing site inspection incentives cannot be restored. Generate a fresh payroll to recalculate eligible inspection incentives.',
+        );
+      }
+
+      const linkedInspectionIncentives =
+        await manager
+          .getRepository(StaffInspectionIncentive)
+          .count({
+            where: {
+              payrollId: payroll.id,
+            },
+          });
+
+      if (linkedInspectionIncentives > 0) {
+        throw new BadRequestException(
+          'Inspection incentive records are still linked to this hidden payroll. Resolve the financial records before restoration.',
+        );
+      }
+
       /*
        * Never restore an old payroll if a
        * replacement payroll already exists
