@@ -51,6 +51,14 @@ const sections = [
 },
 
   {
+    title: 'Site Inspection Incentives',
+    href: '/staff/site-inspection-incentives',
+    description:
+      'Configure inspection incentives, track employee-wise earnings and payroll settlements.',
+    disabled: false,
+  },
+
+  {
   title: 'Penalties',
   href: '/staff/penalties',
   description: 'Create and manage staff penalty rules.',
