@@ -51,6 +51,14 @@ const sections = [
 },
 
   {
+    title: 'Meeting Manager Payout',
+    href: '/staff/meeting-manager-payout',
+    description:
+      'Configure monthly payout categories, verified meeting eligibility, project milestones and employee-wise payouts.',
+    disabled: false,
+  },
+
+  {
     title: 'Site Inspection Incentives',
     href: '/staff/site-inspection-incentives',
     description:

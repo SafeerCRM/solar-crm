@@ -110,6 +110,38 @@ type MeetingReviewRemark = {
   createdAt: string;
 };
 
+
+type MeetingVerificationStatus =
+  | 'INTERESTED'
+  | 'NOT_INTERESTED'
+  | 'FAKE';
+
+type MeetingVerificationRecord = {
+  id: number;
+  meetingId: number;
+  meetingGroupId: number;
+  managerUserId: number;
+  status: MeetingVerificationStatus;
+  remarks: string | null;
+  verifiedBy: number;
+  verifiedByName: string;
+  verifiedAt: string;
+};
+
+type MeetingVerificationResponse = {
+  meetingGroupId: number;
+  status: MeetingVerificationStatus | 'PENDING_VERIFICATION';
+  latest: MeetingVerificationRecord | null;
+  history: MeetingVerificationRecord[];
+};
+
+const verificationLabels = {
+  INTERESTED: 'Interested',
+  NOT_INTERESTED: 'Not Interested',
+  FAKE: 'Fake',
+  PENDING_VERIFICATION: 'Pending Verification',
+};
+
 type ActionOption =
   | ''
   | 'COMPLETED'
@@ -160,6 +192,28 @@ export default function MeetingDetailPage() {
 });
   const [reviewRemarks, setReviewRemarks] =
   useState<MeetingReviewRemark[]>([]);
+
+
+const [verification, setVerification] =
+  useState<MeetingVerificationResponse | null>(null);
+
+const [verificationStatus, setVerificationStatus] =
+  useState<MeetingVerificationStatus | ''>('');
+
+const [verificationRemarks, setVerificationRemarks] =
+  useState('');
+
+const [verificationLoading, setVerificationLoading] =
+  useState(false);
+
+const [verificationSaving, setVerificationSaving] =
+  useState(false);
+
+const [verificationError, setVerificationError] =
+  useState('');
+
+const [verificationMessage, setVerificationMessage] =
+  useState('');
 
 const [reviewRemarkText, setReviewRemarkText] =
   useState('');
@@ -319,6 +373,100 @@ const fetchReviewRemarks = async () => {
     );
 
     setReviewRemarks([]);
+  }
+};
+
+
+const canVerifyMeeting =
+  currentUserRoles.includes('OWNER') ||
+  currentUserRoles.includes('MEETING_ASSISTANT');
+
+const hasCompletedMeeting =
+  latestMeeting?.status === 'COMPLETED' ||
+  history.some((item) => item.status === 'COMPLETED');
+
+const fetchMeetingVerification = async () => {
+  if (!meetingId || !canVerifyMeeting) return false;
+
+  try {
+    setVerificationLoading(true);
+    setVerificationError('');
+
+    const res =
+      await axios.get<MeetingVerificationResponse>(
+        `${backendUrl}/meetings/${meetingId}/verification`,
+        { headers: getAuthHeaders() },
+      );
+
+    setVerification(res.data);
+    setVerificationStatus(res.data.latest?.status || '');
+    setVerificationRemarks(res.data.latest?.remarks || '');
+
+    return true;
+  } catch (err: any) {
+    setVerification(null);
+    setVerificationError(
+      err?.response?.data?.message ||
+      'Failed to load meeting verification',
+    );
+
+    return false;
+  } finally {
+    setVerificationLoading(false);
+  }
+};
+
+useEffect(() => {
+  setVerification(null);
+  setVerificationStatus('');
+  setVerificationRemarks('');
+  setVerificationMessage('');
+  setVerificationError('');
+
+  if (canVerifyMeeting && meetingId) {
+    fetchMeetingVerification();
+  }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [meetingId, canVerifyMeeting]);
+
+const submitMeetingVerification = async () => {
+  if (
+    !canVerifyMeeting ||
+    !hasCompletedMeeting ||
+    !verificationStatus ||
+    verificationSaving ||
+    verificationLoading ||
+    !verification
+  ) return;
+
+  try {
+    setVerificationSaving(true);
+    setVerificationError('');
+    setVerificationMessage('');
+
+    await axios.post(
+      `${backendUrl}/meetings/${meetingId}/verification`,
+      {
+        status: verificationStatus,
+        remarks: verificationRemarks.trim(),
+      },
+      { headers: getAuthHeaders() },
+    );
+
+    const refreshed = await fetchMeetingVerification();
+
+    setVerificationMessage(
+      refreshed
+        ? 'Meeting verification saved successfully.'
+        : 'Verification saved. Refresh the page to view it.',
+    );
+  } catch (err: any) {
+    setVerificationError(
+      err?.response?.data?.message ||
+      'Failed to save meeting verification',
+    );
+  } finally {
+    setVerificationSaving(false);
   }
 };
 
@@ -1807,7 +1955,152 @@ fetchReviewRemarks();
         </div>
       </div>
 
-      <div className="mb-6 rounded border bg-white p-6">
+
+{canVerifyMeeting && (
+  <div className="mb-6 rounded-xl border bg-white p-6">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 className="text-xl font-semibold">
+          Meeting Verification
+        </h2>
+
+        <p className="mt-1 text-sm text-gray-500">
+          Verify the outcome of the completed meeting.
+        </p>
+      </div>
+
+      {verification && (
+        <span className={`rounded-full px-3 py-1 text-sm font-semibold ${
+          verification.status === 'INTERESTED'
+            ? 'bg-green-100 text-green-700'
+            : verification.status === 'FAKE'
+              ? 'bg-red-100 text-red-700'
+              : verification.status === 'NOT_INTERESTED'
+                ? 'bg-gray-200 text-gray-700'
+                : 'bg-amber-100 text-amber-700'
+        }`}>
+          {verificationLabels[verification.status]}
+        </span>
+      )}
+    </div>
+
+    {verificationLoading && (
+      <p className="mt-3 text-sm text-gray-500">
+        Loading verification...
+      </p>
+    )}
+
+    {!hasCompletedMeeting && (
+      <p className="mt-4 rounded-lg bg-gray-50 p-3 text-sm text-gray-600">
+        Verification is available after meeting completion.
+      </p>
+    )}
+
+    {hasCompletedMeeting && verification && (
+      <div className="mt-4 space-y-3">
+        <label className="block text-sm font-medium">
+          Verification Status
+        </label>
+
+        <select
+          value={verificationStatus}
+          onChange={(e) =>
+            setVerificationStatus(
+              e.target.value as MeetingVerificationStatus | '',
+            )
+          }
+          disabled={verificationSaving || verificationLoading}
+          className="w-full rounded-lg border bg-white p-3"
+        >
+          <option value="">Select verification status</option>
+          <option value="INTERESTED">Interested</option>
+          <option value="NOT_INTERESTED">Not Interested</option>
+          <option value="FAKE">Fake</option>
+        </select>
+
+        <textarea
+          value={verificationRemarks}
+          onChange={(e) =>
+            setVerificationRemarks(e.target.value)
+          }
+          disabled={verificationSaving || verificationLoading}
+          placeholder="Verification remarks (optional)"
+          rows={3}
+          className="w-full rounded-lg border bg-white p-3"
+        />
+
+        <button
+          type="button"
+          onClick={submitMeetingVerification}
+          disabled={
+            verificationSaving ||
+            verificationLoading ||
+            !verificationStatus
+          }
+          className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+        >
+          {verificationSaving
+            ? 'Saving...'
+            : 'Save Verification'}
+        </button>
+      </div>
+    )}
+
+    {verificationMessage && (
+      <p className="mt-3 text-sm text-green-700">
+        {verificationMessage}
+      </p>
+    )}
+
+    {verificationError && (
+      <p className="mt-3 text-sm text-red-600">
+        {verificationError}
+      </p>
+    )}
+
+    {!!verification?.history.length && (
+      <div className="mt-5 border-t pt-4">
+        <h3 className="mb-3 font-semibold">
+          Verification History
+        </h3>
+
+        <div className="space-y-2">
+          {verification.history.map((item, index) => (
+            <div
+              key={item.id}
+              className="rounded-lg border bg-gray-50 p-3"
+            >
+              <div className="flex flex-wrap justify-between gap-2">
+                <strong className="text-sm">
+                  {verificationLabels[item.status]}
+                  {index === 0 ? ' (Latest)' : ''}
+                </strong>
+
+                <span className="text-xs text-gray-500">
+                  {dayjs(item.verifiedAt).format(
+                    'DD MMM YYYY, hh:mm A',
+                  )}
+                </span>
+              </div>
+
+              <p className="mt-1 text-xs text-gray-600">
+                Verified by: {item.verifiedByName}
+              </p>
+
+              {item.remarks && (
+                <p className="mt-2 whitespace-pre-wrap text-sm">
+                  {item.remarks}
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    )}
+  </div>
+)}
+
+<div className="mb-6 rounded border bg-white p-6">
   <div className="flex flex-wrap items-start justify-between gap-3">
     <div>
       <h2 className="text-xl font-semibold">

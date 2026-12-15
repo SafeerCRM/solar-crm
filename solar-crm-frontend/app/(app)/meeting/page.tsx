@@ -17,6 +17,12 @@ import { DateCalendar } from '@mui/x-date-pickers/DateCalendar';
 import { getAuthHeaders } from '@/lib/authHeaders';
 
 type Meeting = {
+  verificationStatus?:
+    | 'PENDING_VERIFICATION'
+    | 'INTERESTED'
+    | 'NOT_INTERESTED'
+    | 'FAKE'
+    | null;
   id: number;
   meetingGroupId?: number | null;
   leadId: number;
@@ -108,6 +114,7 @@ const [bulkAssignMeetingManagerId, setBulkAssignMeetingManagerId] = useState('')
 const [bulkAssigning, setBulkAssigning] = useState(false);
 const [meetingCategory, setMeetingCategory] = useState('');
 const [meetingStatus, setMeetingStatus] = useState('');
+const [verificationStatus, setVerificationStatus] = useState('ALL');
 const [month, setMonth] = useState('');
 const [ratingFrom, setRatingFrom] = useState('');
 const [ratingTo, setRatingTo] = useState('');
@@ -171,6 +178,7 @@ const [calledMeetingIds, setCalledMeetingIds] = useState<number[]>([]);
       setMeetingManagerId(parsed.meetingManagerId || '');
       setMeetingCategory(parsed.meetingCategory || '');
       setMeetingStatus(parsed.meetingStatus || '');
+      setVerificationStatus(parsed.verificationStatus || 'ALL');
       setMonth(parsed.month || '');
             setRatingFrom(parsed.ratingFrom || '');
       setRatingTo(parsed.ratingTo || '');
@@ -227,6 +235,7 @@ const saveMeetingFilters = (
       meetingManagerId,
       meetingCategory,
 meetingStatus,
+verificationStatus,
 month,
 pendingFromDays,
 pendingToDays,
@@ -256,6 +265,7 @@ meetingPage: pageNumber,
       meetingManagerId,
       meetingCategory,
       meetingStatus,
+      verificationStatus,
       month,
       pendingFromDays,
       pendingToDays,
@@ -336,6 +346,27 @@ params.followUpFilter = String(
 
     if (String(activeFilters.meetingStatus || '').trim()) {
       params.status = String(activeFilters.meetingStatus).trim();
+    }
+
+    if (
+      ['PENDING_VERIFICATION', 'INTERESTED', 'NOT_INTERESTED', 'FAKE']
+        .includes(activeFilters.verificationStatus)
+    ) {
+      const storedUser = JSON.parse(
+        localStorage.getItem('user') || '{}'
+      );
+
+      const roles = Array.isArray(storedUser.roles)
+        ? storedUser.roles
+        : [];
+
+      if (
+        roles.includes('OWNER') ||
+        roles.includes('MEETING_ASSISTANT')
+      ) {
+        params.verificationStatus =
+          activeFilters.verificationStatus;
+      }
     }
 
     if (String(activeFilters.month || '').trim()) {
@@ -504,6 +535,11 @@ const exportFilteredMeetings = async () => {
 
           status:
             meetingStatus || undefined,
+
+          verificationStatus:
+            verificationStatus !== 'ALL'
+              ? verificationStatus
+              : undefined,
 
           month:
   month || undefined,
@@ -820,6 +856,48 @@ const updateMeetingRating = async (
   }
 };
 
+const renderMeetingVerification = (meeting: Meeting) => {
+  if (!isOwner && !isMeetingAssistant) return null;
+
+  const status = meeting.verificationStatus;
+
+  if (!status) return null;
+
+  const config = {
+    PENDING_VERIFICATION: {
+      label: 'Pending Verification',
+      className: 'bg-amber-100 text-amber-800 border-amber-200',
+    },
+    INTERESTED: {
+      label: 'Interested',
+      className: 'bg-green-100 text-green-800 border-green-200',
+    },
+    NOT_INTERESTED: {
+      label: 'Not Interested',
+      className: 'bg-gray-100 text-gray-700 border-gray-200',
+    },
+    FAKE: {
+      label: 'Fake',
+      className: 'bg-red-100 text-red-800 border-red-200',
+    },
+  }[status];
+
+  if (!config) return null;
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <span className="text-xs font-medium text-gray-600">
+        Verification:
+      </span>
+      <span
+        className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${config.className}`}
+      >
+        {config.label}
+      </span>
+    </div>
+  );
+};
+
 const renderMeetingRating = (meeting: Meeting) => {
   return (
     <div
@@ -1052,6 +1130,7 @@ pendingToDays:
   setMeetingManagerId('');
   setMeetingCategory('');
   setMeetingStatus('');
+  setVerificationStatus('ALL');
   setMonth('');
 
     setRatingFrom('');
@@ -1073,6 +1152,7 @@ setMeetingPage(1);
     meetingManagerId: '',
     meetingCategory: '',
     meetingStatus: '',
+    verificationStatus: 'ALL',
         month: '',
     pendingFromDays: '',
     pendingToDays: '',
@@ -1193,6 +1273,25 @@ setMeetingPage(1);
     <option value="NO_SHOW">No Show</option>
     <option value="CONVERTED_TO_PROJECT">Converted To Project</option>
   </select>
+
+        {(isOwner || isMeetingAssistant) && (
+          <select
+            aria-label="Meeting Verification"
+            value={verificationStatus}
+            onChange={(e) =>
+              setVerificationStatus(e.target.value)
+            }
+            className="rounded border border-gray-400 bg-white p-2"
+          >
+            <option value="ALL">All Verification Statuses</option>
+            <option value="PENDING_VERIFICATION">
+              Pending Verification
+            </option>
+            <option value="INTERESTED">Interested</option>
+            <option value="NOT_INTERESTED">Not Interested</option>
+            <option value="FAKE">Fake</option>
+          </select>
+        )}
 
         <select
           value={meetingCategory}
@@ -1516,6 +1615,7 @@ setMeetingPage(1);
 
               <div className="mt-2">
                 {renderMeetingRating(m)}
+                {renderMeetingVerification(m)}
               </div>
 
               {followUpFilter ===
@@ -1685,6 +1785,7 @@ setMeetingPage(1);
 
                   <div className="py-1">
                     {renderMeetingRating(m)}
+                {renderMeetingVerification(m)}
                   </div>
 
                   <p className="break-words">

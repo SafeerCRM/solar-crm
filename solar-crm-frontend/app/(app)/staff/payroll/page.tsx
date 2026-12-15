@@ -36,6 +36,109 @@ function money(value: any) {
   return `₹${Number(value || 0).toLocaleString('en-IN')}`;
 }
 
+function hasMeetingManagerPayout(item: any) {
+  return !!item?.calculationSnapshot?.meetingManagerPayout;
+}
+
+function MeetingManagerPayoutBreakdown({ item }: { item: any }) {
+  const payout = item?.calculationSnapshot?.meetingManagerPayout;
+
+  if (!payout) return null;
+
+  const metrics = [
+    ['Achieved Category', payout.category?.name || 'Not Eligible'],
+    ['Minimum Projects Required', payout.minimumQualifyingProjects],
+    ['Qualifying Projects', payout.qualifyingProjects],
+    ['Verified Meetings', payout.totalVerifiedMeetings],
+    ['Interested', payout.verificationCounts?.INTERESTED || 0],
+    ['Not Interested', payout.verificationCounts?.NOT_INTERESTED || 0],
+    ['Fake', payout.verificationCounts?.FAKE || 0],
+    ['Eligible Meetings', payout.eligibleMeetings],
+    ['Payable Meetings', payout.payableMeetings],
+    ['Payable Projects', payout.payableProjects],
+    ['Rate Per Meeting', money(payout.amountPerMeeting)],
+    ['Rate Per Project', money(payout.amountPerProject)],
+  ];
+
+  return (
+    <div className="mt-3 rounded-xl border border-blue-200 bg-blue-50 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="font-bold text-blue-950">
+            Meeting Manager Payout
+          </p>
+          <p className="mt-1 text-xs text-blue-700">
+            Payout only — no basic salary
+          </p>
+        </div>
+
+        <div className="text-right">
+          <p className="text-xs text-blue-700">
+            Total Meeting &amp; Project Payout
+          </p>
+          <p className="text-xl font-bold text-blue-950">
+            {money(payout.totalPayout)}
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-3">
+        {metrics.map(([title, value]) => (
+          <div key={title} className="rounded-lg bg-white p-3">
+            <p className="text-xs text-gray-500">{title}</p>
+            <p className="mt-1 font-semibold text-gray-900">
+              {value ?? 0}
+            </p>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <div className="rounded-lg border bg-white p-3">
+          <p className="text-sm text-gray-600">Meeting Payout</p>
+          <p className="text-lg font-bold text-green-700">
+            {money(payout.meetingPayout)}
+          </p>
+          <p className="text-xs text-gray-500">
+            {payout.payableMeetings} × {money(payout.amountPerMeeting)}
+          </p>
+        </div>
+
+        <div className="rounded-lg border bg-white p-3">
+          <p className="text-sm text-gray-600">Project Incentive</p>
+          <p className="text-lg font-bold text-green-700">
+            {money(payout.projectIncentive)}
+          </p>
+          <p className="text-xs text-gray-500">
+            {payout.payableProjects} × {money(payout.amountPerProject)}
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-3 space-y-1 border-t border-blue-200 pt-3 text-xs text-blue-800">
+        <p>Project Milestone: {payrollLabel(payout.projectMilestone)}</p>
+
+        {payout.projectMilestone === 'PAYMENT_THRESHOLD' && (
+          <p>Payment Threshold: {payout.minimumPaymentPercentage}%</p>
+        )}
+
+        <p>Policy Effective Month: {payout.policyEffectiveMonth}</p>
+
+        <p>
+          Settlement: {item.isHidden
+            ? 'Released'
+            : item.status === 'PAID'
+              ? 'Paid'
+              : 'Reserved'}
+        </p>
+
+        <p>{payout.eligibilityReason}</p>
+        <p>Calculated amounts are included in payroll earnings.</p>
+      </div>
+    </div>
+  );
+}
+
 function hasSiteInspectionIncentives(item: any) {
   const snapshot = item?.calculationSnapshot;
 
@@ -159,6 +262,11 @@ const [viewCalculationOpen, setViewCalculationOpen] =
     setForm(emptyForm);
   };
 
+  const editingMeetingPayout = !!editingId &&
+    hasMeetingManagerPayout(
+      payrolls.find((item) => item.id === editingId),
+    );
+
   const savePayroll = async () => {
     if (!editingId && !selectedStaffId) {
       alert('Please select staff');
@@ -185,7 +293,7 @@ const [viewCalculationOpen, setViewCalculationOpen] =
         otherAllowance: Number(form.otherAllowance || 0),
         otherDeduction: Number(form.otherDeduction || 0),
         ownerOverrideNetSalary:
-          form.ownerOverrideNetSalary === ''
+          editingMeetingPayout || form.ownerOverrideNetSalary === ''
             ? undefined
             : Number(form.ownerOverrideNetSalary || 0),
       };
@@ -406,8 +514,9 @@ const [viewCalculationOpen, setViewCalculationOpen] =
 
           <input
             type="number"
-            placeholder="Basic Salary"
+            placeholder={editingMeetingPayout ? "Registered Salary (Not Payable)" : "Basic Salary"}
             value={form.basicSalary}
+            disabled={editingMeetingPayout}
             onChange={(e) => setForm({ ...form, basicSalary: e.target.value })}
             className="rounded-xl border p-3"
           />
@@ -479,8 +588,9 @@ const [viewCalculationOpen, setViewCalculationOpen] =
 
           <input
             type="number"
-            placeholder="Incentive Amount"
+            placeholder={editingMeetingPayout ? "Calculated Meeting & Project Payout" : "Incentive Amount"}
             value={form.incentiveAmount}
+            disabled={editingMeetingPayout}
             onChange={(e) => setForm({ ...form, incentiveAmount: e.target.value })}
             className="rounded-xl border p-3"
           />
@@ -516,6 +626,8 @@ const [viewCalculationOpen, setViewCalculationOpen] =
             className="rounded-xl border p-3"
           />
 
+          {!editingMeetingPayout ? (
+            <>
           <input
             type="number"
             placeholder="Owner Override Base Net Salary"
@@ -535,6 +647,14 @@ const [viewCalculationOpen, setViewCalculationOpen] =
             onChange={(e) => setForm({ ...form, ownerOverrideReason: e.target.value })}
             className="rounded-xl border p-3 md:col-span-2"
           />
+            </>
+          ) : (
+            <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800 md:col-span-2">
+              Meeting Manager payout is calculated automatically.
+              Manual net salary override is not permitted.
+              Applicable allowances and deductions remain available.
+            </div>
+          )}
         </div>
 
         <textarea
@@ -632,7 +752,7 @@ const [viewCalculationOpen, setViewCalculationOpen] =
                       {item.employeeCode || '-'} | {item.department || '-'} | {item.status}
                     </p>
                     <p className="mt-2 text-sm">
-                      Basic {money(item.basicSalary)} | Gross {money(item.grossSalary)} | Net{' '}
+                      Basic {money(hasMeetingManagerPayout(item) ? 0 : item.basicSalary)} | Gross {money(item.grossSalary)} | Net{' '}
                       <span className="font-bold text-green-700">{money(item.netSalary)}</span>
                     </p>
                     <p className="text-sm text-gray-500">
@@ -647,8 +767,10 @@ const [viewCalculationOpen, setViewCalculationOpen] =
     Number(item.otherDeduction || 0) +
     Number(item.solarMitraRecoveryDeduction || 0)
   )}
-  {' '}| Staff Incentive {money(item.incentiveAmount)}
+  {' '}| {hasMeetingManagerPayout(item) ? 'Meeting & Project Payout' : 'Staff Incentive'} {money(item.incentiveAmount)}
 </p>
+
+<MeetingManagerPayoutBreakdown item={item} />
 
 {hasSiteInspectionIncentives(item) && (
   <div className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 p-3">
@@ -820,8 +942,7 @@ const [viewCalculationOpen, setViewCalculationOpen] =
   </div>
 )}
 
-{item.calculationSnapshot?.actualMetrics ||
-item.ruleSnapshot ? (
+{!hasMeetingManagerPayout(item) && (item.calculationSnapshot?.actualMetrics || item.ruleSnapshot) ? (
   <div className="mt-3 rounded-xl border bg-white p-3">
     <p className="mb-2 text-sm font-semibold text-gray-800">
       Performance Metrics
@@ -1043,7 +1164,8 @@ item.ruleSnapshot ? (
   Number(item.solarMitraProjectIncentiveAmount || 0) === 0 &&
   Number(item.solarMitraNetworkIncentiveAmount || 0) === 0 &&
   Number(item.solarMitraRecoveryDeduction || 0) === 0 &&
-  !hasSiteInspectionIncentives(item) && (
+  !hasSiteInspectionIncentives(item) &&
+  !hasMeetingManagerPayout(item) && (
     <button
       onClick={() => hideRestore(item, true)}
       className="rounded-xl bg-green-600 px-3 py-2 text-sm font-semibold text-white"
@@ -1058,11 +1180,12 @@ item.ruleSnapshot ? (
     Number(item.solarMitraProjectIncentiveAmount || 0) !== 0 ||
     Number(item.solarMitraNetworkIncentiveAmount || 0) !== 0 ||
     Number(item.solarMitraRecoveryDeduction || 0) !== 0 ||
-    hasSiteInspectionIncentives(item)
+    hasSiteInspectionIncentives(item) ||
+    hasMeetingManagerPayout(item)
   ) && (
     <p className="max-w-xs rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs font-medium text-amber-800">
       Restore unavailable. Generate fresh payroll to
-      recalculate and reserve eligible Solar Mitra or Site Inspection incentives.
+      recalculate and reserve eligible meeting, project, Solar Mitra or Site Inspection payouts.
     </p>
 )}
                   </div>
@@ -1123,6 +1246,8 @@ item.ruleSnapshot ? (
       </div>
 
       <div className="space-y-5 p-5">
+
+        <MeetingManagerPayoutBreakdown item={viewPayroll} />
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-xl bg-gray-50 p-3">
             <p className="text-xs text-gray-500">
@@ -1188,7 +1313,7 @@ item.ruleSnapshot ? (
       </span>
 
       <span className="font-semibold">
-        {money(viewPayroll.basicSalary)}
+        {money(hasMeetingManagerPayout(viewPayroll) ? 0 : viewPayroll.basicSalary)}
       </span>
     </div>
 
@@ -1730,7 +1855,7 @@ item.ruleSnapshot ? (
     </div>
   )}
 
-        {viewPayroll.ruleSnapshot && (
+        {viewPayroll.ruleSnapshot && !hasMeetingManagerPayout(viewPayroll) && (
   <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
     <h3 className="font-bold text-blue-900">
       Applied Payroll Rule
