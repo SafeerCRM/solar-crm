@@ -1,9 +1,9 @@
 'use client';
 
 import {
-  useEffect,
   useRef,
   useState,
+  type ChangeEvent,
 } from 'react';
 
 import {
@@ -25,25 +25,16 @@ export default function GpsShopCamera({
   onCapture,
   onClose,
 }: Props) {
-  const videoRef =
-    useRef<HTMLVideoElement>(null);
-
-  const streamRef =
-    useRef<MediaStream | null>(null);
-
-  const frameRef =
-    useRef<HTMLCanvasElement | null>(null);
+  const cameraInputRef =
+    useRef<HTMLInputElement>(null);
 
   const busyRef = useRef(false);
-
-  const [ready, setReady] =
-    useState(false);
 
   const [busy, setBusy] =
     useState(false);
 
   const [status, setStatus] =
-    useState('Starting camera...');
+    useState('');
 
   const [error, setError] =
     useState('');
@@ -51,151 +42,86 @@ export default function GpsShopCamera({
   const [preview, setPreview] =
     useState('');
 
-  const [cameraAttempt, setCameraAttempt] =
-    useState(0);
+  const openCamera = () => {
+    if (busyRef.current) return;
 
-  const stopCamera = () => {
-    streamRef.current
-      ?.getTracks()
-      .forEach((track) => track.stop());
+    setError('');
+    setStatus('');
 
-    streamRef.current = null;
+    const input =
+      cameraInputRef.current;
 
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-  };
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const startCamera = async () => {
-      setReady(false);
-      setError('');
-      setStatus('Starting camera...');
-
-      try {
-        if (
-          !navigator.mediaDevices
-            ?.getUserMedia
-        ) {
-          throw new Error(
-            'Live camera is not supported in this browser or app.',
-          );
-        }
-
-        const stream =
-          await navigator.mediaDevices.getUserMedia({
-            audio: false,
-
-            video: {
-              facingMode: {
-                ideal: 'environment',
-              },
-
-              width: {
-                ideal: 1600,
-              },
-
-              height: {
-                ideal: 1200,
-              },
-            },
-          });
-
-        if (cancelled) {
-          stream
-            .getTracks()
-            .forEach((track) => track.stop());
-
-          return;
-        }
-
-        streamRef.current = stream;
-
-        const video = videoRef.current;
-
-        if (!video) {
-          throw new Error(
-            'Camera preview is unavailable.',
-          );
-        }
-
-        video.srcObject = stream;
-
-        await video.play();
-
-        if (cancelled) return;
-
-        setReady(true);
-
-        setStatus(
-          'Position the shop clearly inside the camera frame.',
-        );
-      } catch (err: any) {
-        if (cancelled) return;
-
-        stopCamera();
-
-        setError(
-          err?.name === 'NotAllowedError'
-            ? 'Camera permission denied. Please allow camera access and retry.'
-            : err?.message ||
-                'Unable to open camera.',
-        );
-
-        setStatus('');
-      }
-    };
-
-    void startCamera();
-
-    return () => {
-      cancelled = true;
-      stopCamera();
-    };
-  }, [cameraAttempt]);
-
-  const capturePhoto = async () => {
-    if (busyRef.current || !ready) return;
-
-    const video = videoRef.current;
-
-    if (
-      !video ||
-      !video.videoWidth ||
-      !video.videoHeight
-    ) {
+    if (!input) {
       setError(
-        'Camera is not ready. Please retry.',
+        'Camera input is unavailable. Please reopen and retry.',
       );
 
       return;
     }
 
-    busyRef.current = true;
-    setBusy(true);
-    setError('');
+    input.value = '';
+    input.click();
+  };
+
+  const createPhotoFrame = async (
+    file: File,
+  ): Promise<HTMLCanvasElement> => {
+    const imageUrl =
+      URL.createObjectURL(file);
 
     try {
-      const frame =
-        document.createElement('canvas');
+      const image =
+        await new Promise<HTMLImageElement>(
+          (resolve, reject) => {
+            const img = new Image();
+
+            img.onload = () =>
+              resolve(img);
+
+            img.onerror = () =>
+              reject(
+                new Error(
+                  'Unable to read the captured photograph. Please retake it.',
+                ),
+              );
+
+            img.src = imageUrl;
+          },
+        );
+
+      if (
+        !image.naturalWidth ||
+        !image.naturalHeight
+      ) {
+        throw new Error(
+          'Invalid shop photograph.',
+        );
+      }
 
       const scale = Math.min(
         1,
         1600 /
           Math.max(
-            video.videoWidth,
-            video.videoHeight,
+            image.naturalWidth,
+            image.naturalHeight,
           ),
       );
 
-      frame.width = Math.round(
-        video.videoWidth * scale,
+      const frame =
+        document.createElement('canvas');
+
+      frame.width = Math.max(
+        1,
+        Math.round(
+          image.naturalWidth * scale,
+        ),
       );
 
-      frame.height = Math.round(
-        video.videoHeight * scale,
+      frame.height = Math.max(
+        1,
+        Math.round(
+          image.naturalHeight * scale,
+        ),
       );
 
       const context =
@@ -203,19 +129,71 @@ export default function GpsShopCamera({
 
       if (!context) {
         throw new Error(
-          'Unable to capture shop photo.',
+          'Unable to process shop photograph.',
         );
       }
 
-      context.drawImage(
-        video,
+      context.fillStyle = '#ffffff';
+
+      context.fillRect(
         0,
         0,
         frame.width,
         frame.height,
       );
 
-      frameRef.current = frame;
+      context.drawImage(
+        image,
+        0,
+        0,
+        frame.width,
+        frame.height,
+      );
+
+      return frame;
+    } finally {
+      URL.revokeObjectURL(imageUrl);
+    }
+  };
+
+  const handlePhotoChange = async (
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file =
+      event.target.files?.[0] || null;
+
+    event.target.value = '';
+
+    if (!file || busyRef.current) {
+      return;
+    }
+
+    if (
+      file.type &&
+      !file.type.startsWith('image/')
+    ) {
+      setError(
+        'Please capture a valid shop photograph.',
+      );
+
+      return;
+    }
+
+    busyRef.current = true;
+
+    setBusy(true);
+    setError('');
+    setPreview('');
+
+    let completed = false;
+
+    try {
+      setStatus(
+        'Processing captured shop photo...',
+      );
+
+      const frame =
+        await createPhotoFrame(file);
 
       setPreview(
         frame.toDataURL(
@@ -223,9 +201,6 @@ export default function GpsShopCamera({
           0.85,
         ),
       );
-
-      stopCamera();
-      setReady(false);
 
       setStatus(
         'Capturing GPS and fetching locality and address...',
@@ -253,16 +228,17 @@ export default function GpsShopCamera({
         location,
       );
 
-      setStatus(
-        'GPS shop photo captured successfully.',
-      );
-
-      onClose();
+      completed = true;
     } catch (err: any) {
-      setError(
+      const message =
         err?.response?.data?.message ||
-          err?.message ||
-          'Unable to capture GPS shop photo.',
+        err?.message ||
+        'Unable to capture GPS shop photo.';
+
+      setError(
+        Array.isArray(message)
+          ? message.join(', ')
+          : String(message),
       );
 
       setStatus(
@@ -272,22 +248,10 @@ export default function GpsShopCamera({
       busyRef.current = false;
       setBusy(false);
     }
-  };
 
-  const retakePhoto = () => {
-    if (busyRef.current) return;
-
-    stopCamera();
-
-    frameRef.current = null;
-
-    setPreview('');
-    setError('');
-    setReady(false);
-
-    setCameraAttempt(
-      (previous) => previous + 1,
-    );
+    if (completed) {
+      onClose();
+    }
   };
 
   return (
@@ -305,8 +269,8 @@ export default function GpsShopCamera({
             </h2>
 
             <p className="mt-1 text-xs text-gray-500">
-              Live photo with geographical
-              address and GPS coordinates
+              Capture the shop photograph with
+              its current geographical location.
             </p>
           </div>
 
@@ -321,32 +285,41 @@ export default function GpsShopCamera({
         </div>
 
         <div className="space-y-4 p-4">
-          <div className="relative overflow-hidden rounded-xl bg-black">
-            <video
-              ref={videoRef}
-              autoPlay
-              muted
-              playsInline
-              className={`max-h-[55dvh] min-h-48 w-full object-contain ${
-                preview ? 'hidden' : 'block'
-              }`}
-            />
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            disabled={busy}
+            onChange={handlePhotoChange}
+          />
 
-            {preview && (
+          {preview ? (
+            <div className="overflow-hidden rounded-xl bg-black">
               <img
                 src={preview}
                 alt="Captured shop photo"
-                className="max-h-[55dvh] w-full object-contain"
+                className="max-h-[50dvh] w-full object-contain"
               />
-            )}
+            </div>
+          ) : (
+            <div className="flex min-h-44 flex-col items-center justify-center rounded-xl border-2 border-dashed border-blue-200 bg-blue-50 p-5 text-center">
+              <span className="text-4xl">
+                📷
+              </span>
 
-            {ready && !preview && (
-              <div className="absolute left-3 top-3 flex items-center gap-2 rounded-full bg-black/60 px-3 py-1.5 text-xs font-bold text-white">
-                <span className="h-2 w-2 rounded-full bg-red-500" />
-                LIVE CAMERA
-              </div>
-            )}
-          </div>
+              <p className="mt-3 text-sm font-black text-blue-900">
+                Capture Shop Photograph
+              </p>
+
+              <p className="mt-1 text-xs text-blue-700">
+                Stand at the shop location and
+                capture a clear photograph using
+                the rear camera.
+              </p>
+            </div>
+          )}
 
           {status && (
             <div
@@ -376,42 +349,33 @@ export default function GpsShopCamera({
             </p>
 
             <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-gray-600">
-              <span>✓ Area and locality</span>
+              <span>✓ Available area and locality</span>
               <span>✓ GPS address</span>
               <span>✓ Latitude and longitude</span>
-              <span>✓ Date and time</span>
+              <span>✓ GPS date and time</span>
               <span>✓ GPS accuracy</span>
               <span>✓ Aditya Solars stamp</span>
             </div>
           </div>
 
-          {ready && !preview && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={capturePhoto}
-              className="w-full rounded-xl bg-blue-600 px-4 py-3.5 text-sm font-black text-white hover:bg-blue-700 disabled:opacity-50"
-            >
-              📷 Capture GPS Shop Photo
-            </button>
-          )}
-
-          {!busy && (preview || error) && (
-            <button
-              type="button"
-              onClick={retakePhoto}
-              className="w-full rounded-xl border border-blue-300 bg-blue-50 px-4 py-3 text-sm font-bold text-blue-700"
-            >
-              {preview
-                ? 'Retake Photo'
-                : 'Retry Camera'}
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={openCamera}
+            className="w-full rounded-xl bg-blue-600 px-4 py-3.5 text-sm font-black text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {busy
+              ? 'Processing GPS Shop Photo...'
+              : preview || error
+                ? '📷 Retake Shop Photo'
+                : '📷 Open Camera'}
+          </button>
 
           <p className="text-center text-xs text-gray-500">
-            Camera and location permissions
-            are required. Gallery uploads
-            are not permitted.
+            Please capture a fresh photograph
+            while physically present at the shop.
+            Location access is required to generate
+            the GPS photo.
           </p>
         </div>
       </div>
