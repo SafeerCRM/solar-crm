@@ -1096,9 +1096,58 @@ private async sendSolarMitraWelcomeWhatsapp(
   }
 }
 
-  async createSolarMitra(
+private validateShopPhotoGps(
+  body: any,
+): void {
+  const latitude = body?.gpsLatitude;
+  const longitude = body?.gpsLongitude;
+
+  const isValidCoordinate = (
+    value: any,
+    limit: number,
+  ): boolean => {
+    if (
+      value === null ||
+      value === undefined ||
+      !['number', 'string'].includes(
+        typeof value,
+      ) ||
+      String(value).trim() === ''
+    ) {
+      return false;
+    }
+
+    const numericValue = Number(value);
+
+    return (
+      Number.isFinite(numericValue) &&
+      Math.abs(numericValue) <= limit
+    );
+  };
+
+  if (
+    !isValidCoordinate(latitude, 90) ||
+    !isValidCoordinate(longitude, 180)
+  ) {
+    throw new BadRequestException(
+      'Valid GPS coordinates are required for the shop photo.',
+    );
+  }
+
+  if (
+    typeof body?.gpsAddress !== 'string' ||
+    !body.gpsAddress.trim()
+  ) {
+    throw new BadRequestException(
+      'GPS geographical address is required for the shop photo.',
+    );
+  }
+}
+
+async createSolarMitra(
   body: any,
   user: any,
+  fromMeetingConversion = false,
 ) {
 
   body = { ...body };
@@ -1110,6 +1159,13 @@ delete body.collectionUpdatedByName;
 delete body.collectionCollectorUserId;
 delete body.collectionCollectorName;
 delete body.collectionCollectorType;
+
+if (
+  !fromMeetingConversion &&
+  String(body?.shopPhotoUrl || '').trim()
+) {
+  this.validateShopPhotoGps(body);
+}
 
   const roles: UserRole[] =
     Array.isArray(user?.roles)
@@ -2747,6 +2803,29 @@ if (isSolarMitraOnly) {
       ([key]) => allowedFields.includes(key),
     ),
   );
+}
+
+if (body?.shopPhotoUrl !== undefined) {
+  const previousPhotoUrl = String(
+    mitra.shopPhotoUrl || '',
+  ).trim();
+
+  const requestedPhotoUrl = String(
+    body.shopPhotoUrl || '',
+  ).trim();
+
+  if (
+    requestedPhotoUrl !== previousPhotoUrl
+  ) {
+    if (requestedPhotoUrl) {
+      this.validateShopPhotoGps(body);
+    } else {
+      body.shopPhotoUrl = null;
+      body.gpsLatitude = null;
+      body.gpsLongitude = null;
+      body.gpsAddress = null;
+    }
+  }
 }
 
   /*
@@ -6254,10 +6333,11 @@ async convertMeetingToSolarMitra(
   };
 
   const solarMitra =
-    await this.createSolarMitra(
-      createBody,
-      user,
-    );
+  await this.createSolarMitra(
+    createBody,
+    user,
+    true,
+  );
 
   meeting.solarMitraId =
     Number(solarMitra.id);

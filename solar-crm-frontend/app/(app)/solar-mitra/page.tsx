@@ -35,6 +35,11 @@ import MyNetwork from './components/MyNetwork';
 import MyEarnings from './components/MyEarnings';
 import NetworkManagement from './components/NetworkManagement';
 import IncentiveSettlementModal from './components/IncentiveSettlementModal';
+import GpsShopCamera from './components/GpsShopCamera';
+
+import type {
+  ShopPhotoLocation,
+} from '@/lib/solar-mitra/gpsShopPhoto';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL;
 
@@ -666,10 +671,11 @@ const [
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  const [capturingGps, setCapturingGps] =
-  useState(false);
 
 const [uploadingShopPhoto, setUploadingShopPhoto] =
+  useState(false);
+
+  const [showGpsShopCamera, setShowGpsShopCamera] =
   useState(false);
 
   const [
@@ -3121,6 +3127,7 @@ const referralPerformance = useMemo(() => {
     });
     setManagerSearch('');
     setShowManagerOptions(false);
+    setShowGpsShopCamera(false);
     setShowMitraModal(true);
   };
 
@@ -3184,6 +3191,7 @@ setMitraForm({
     );
 
     setShowManagerOptions(false);
+    setShowGpsShopCamera(false);
     setShowMitraModal(true);
   };
 
@@ -3503,60 +3511,6 @@ const removeMeetingAudio = () => {
   setMeetingAudioPreview('');
 };
 
-    const captureMitraLocation = () => {
-  if (!navigator.geolocation) {
-    alert(
-      'Location is not supported on this device',
-    );
-    return;
-  }
-
-  setCapturingGps(true);
-
-  navigator.geolocation.getCurrentPosition(
-    (position) => {
-      const latitude =
-        position.coords.latitude;
-
-      const longitude =
-        position.coords.longitude;
-
-      setMitraForm(
-        (prev: any) => ({
-          ...prev,
-          gpsLatitude:
-            String(latitude),
-          gpsLongitude:
-            String(longitude),
-          gpsAddress:
-            prev.gpsAddress ||
-            `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`,
-        }),
-      );
-
-      setCapturingGps(false);
-    },
-
-    (error) => {
-      console.error(
-        'GPS capture failed:',
-        error,
-      );
-
-      setCapturingGps(false);
-
-      alert(
-        'Unable to capture location. Please allow location permission and try again.',
-      );
-    },
-
-    {
-      enableHighAccuracy: true,
-      timeout: 15000,
-      maximumAge: 0,
-    },
-  );
-};
 
 const captureMeetingLocation =
   () => {
@@ -3743,73 +3697,75 @@ const uploadPosterInstallationPhoto = async (
 
 const uploadShopPhoto = async (
   file: File,
-) => {
-  if (!file) return;
+  location: ShopPhotoLocation,
+): Promise<void> => {
+  if (!file || file.type !== 'image/jpeg') {
+    throw new Error(
+      'A valid GPS shop photo is required.',
+    );
+  }
 
   if (
-    ![
-      'image/jpeg',
-      'image/png',
-      'image/webp',
-    ].includes(file.type)
+    !location ||
+    !Number.isFinite(location.latitude) ||
+    !Number.isFinite(location.longitude) ||
+    Math.abs(location.latitude) > 90 ||
+    Math.abs(location.longitude) > 180 ||
+    !location.address?.trim()
   ) {
-    alert(
-      'Only JPG, PNG, and WEBP images are allowed',
+    throw new Error(
+      'Valid GPS coordinates and address are required.',
     );
-    return;
   }
 
   try {
     setUploadingShopPhoto(true);
 
-    const formData =
-      new FormData();
+    const formData = new FormData();
 
-    formData.append(
-      'file',
-      file,
+    formData.append('file', file);
+
+    const response = await axios.post(
+      `${API_BASE_URL}/solar-mitra/shop-photo/upload`,
+      formData,
+      {
+        headers: {
+          ...getAuthHeaders(),
+          'Content-Type': 'multipart/form-data',
+        },
+      },
     );
 
-    const response =
-      await axios.post(
-        `${API_BASE_URL}/solar-mitra/shop-photo/upload`,
-        formData,
-        {
-          headers: {
-            ...getAuthHeaders(),
-            'Content-Type':
-              'multipart/form-data',
-          },
-        },
-      );
-
-    const fileUrl =
-      response.data?.fileUrl;
+    const fileUrl = response.data?.fileUrl;
 
     if (!fileUrl) {
       throw new Error(
-        'Upload URL was not returned',
+        'Upload URL was not returned.',
       );
     }
 
-    setMitraForm(
-      (prev: any) => ({
-        ...prev,
-        shopPhotoUrl:
-          fileUrl,
-      }),
-    );
+    setMitraForm((prev: any) => ({
+      ...prev,
+
+      shopPhotoUrl: fileUrl,
+
+      gpsLatitude: String(
+        location.latitude,
+      ),
+
+      gpsLongitude: String(
+        location.longitude,
+      ),
+
+      gpsAddress: location.address,
+    }));
   } catch (error: any) {
     console.error(
-      'Shop photo upload failed:',
+      'GPS shop photo upload failed:',
       error,
     );
 
-    alert(
-      error?.response?.data?.message ||
-        error?.message ||
-        'Failed to upload shop photo',
-    );
+    throw error;
   } finally {
     setUploadingShopPhoto(false);
   }
@@ -4213,6 +4169,17 @@ const openNewMeetingModal =
   alert(
     'Name, Business / Shop Name, and primary phone are required',
   );
+  return;
+}
+
+if (
+  uploadingShopPhoto ||
+  showGpsShopCamera
+) {
+  alert(
+    'Please complete or close the GPS shop camera before saving.',
+  );
+
   return;
 }
 
@@ -10810,17 +10777,20 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={() =>
-                  setShowMitraModal(
-                    false,
-                  )
-                }
-                className="rounded-lg px-3 py-2 text-xl font-bold text-gray-500 hover:bg-gray-100"
-              >
-                ×
-              </button>
+             <button
+  type="button"
+  disabled={
+    saving ||
+    uploadingShopPhoto ||
+    showGpsShopCamera
+  }
+  onClick={() =>
+    setShowMitraModal(false)
+  }
+  className="rounded-lg px-3 py-2 text-xl font-bold text-gray-500 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
+>
+  ×
+</button>
             </div>
 
             <form
@@ -11031,79 +11001,7 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
                     }
                   />
 
-                  <div className="md:col-span-2">
-  <button
-    type="button"
-    onClick={
-      captureMitraLocation
-    }
-    disabled={capturingGps}
-    className="inline-flex items-center rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
-  >
-    {capturingGps
-      ? 'Capturing Location...'
-      : '📍 Capture GPS Location'}
-  </button>
 
-  {mitraForm.gpsLatitude &&
-    mitraForm.gpsLongitude && (
-      <p className="mt-2 text-xs font-semibold text-emerald-700">
-        Location captured:{' '}
-        {mitraForm.gpsLatitude},{' '}
-        {mitraForm.gpsLongitude}
-      </p>
-    )}
-</div>
-
-                  <FormField
-                    label="GPS Address"
-                    value={
-                      mitraForm.gpsAddress
-                    }
-                    onChange={(value) =>
-                      setMitraForm(
-                        (prev: any) => ({
-                          ...prev,
-                          gpsAddress:
-                            value,
-                        }),
-                      )
-                    }
-                  />
-
-                  <FormField
-                    label="GPS Latitude"
-                    type="number"
-                    value={
-                      mitraForm.gpsLatitude
-                    }
-                    onChange={(value) =>
-                      setMitraForm(
-                        (prev: any) => ({
-                          ...prev,
-                          gpsLatitude:
-                            value,
-                        }),
-                      )
-                    }
-                  />
-
-                  <FormField
-                    label="GPS Longitude"
-                    type="number"
-                    value={
-                      mitraForm.gpsLongitude
-                    }
-                    onChange={(value) =>
-                      setMitraForm(
-                        (prev: any) => ({
-                          ...prev,
-                          gpsLongitude:
-                            value,
-                        }),
-                      )
-                    }
-                  />
 
                   <div className="md:col-span-2">
                     <label className="mb-1 block text-sm font-bold text-gray-700">
@@ -11129,89 +11027,195 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
                     />
                   </div>
 
-                  <div className="md:col-span-2">
-  <label className="mb-1 block text-sm font-bold text-gray-700">
-    Shop Photo
-  </label>
+              <div className="md:col-span-2">
+  <div className="overflow-hidden rounded-2xl border border-blue-200 bg-white">
+    <div className="border-b border-blue-100 bg-blue-50 p-4">
+      <div className="flex items-center gap-2">
+        <span className="text-xl">📍</span>
 
-  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-  <div>
-  <label className="mb-1 block text-sm font-bold text-gray-700">
-    📷 Take Photo
-  </label>
+        <h3 className="text-sm font-black text-gray-900">
+          GPS Shop Photo
+        </h3>
+      </div>
 
-  <input
-    type="file"
-    accept="image/*"
-    capture="environment"
-    disabled={uploadingShopPhoto}
-    className="w-full rounded-xl border border-blue-300 bg-blue-50 p-3 text-sm"
-    onChange={async (event) => {
-      const file = event.target.files?.[0];
+      <p className="mt-1 text-xs leading-relaxed text-gray-600">
+        Capture the shop photo directly
+        from the camera. GPS coordinates,
+        area, locality, geographical address,
+        date and time will be automatically
+        recorded on the photograph.
+      </p>
+    </div>
 
-      if (file) {
-        await uploadShopPhoto(file);
+    <div className="space-y-4 p-4">
+      {mitraForm.shopPhotoUrl ? (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="overflow-hidden rounded-xl border border-gray-200 bg-gray-50">
+            <a
+              href={mitraForm.shopPhotoUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="block"
+            >
+              <img
+                src={mitraForm.shopPhotoUrl}
+                alt="Solar Mitra shop photo"
+                className="block max-h-96 w-full object-contain"
+              />
+            </a>
+
+            <p className="border-t border-gray-200 p-2 text-center text-xs font-medium text-gray-500">
+              Tap photo to view full size
+            </p>
+          </div>
+
+          <div className="space-y-3">
+            {mitraForm.gpsLatitude !== '' &&
+            mitraForm.gpsLatitude != null &&
+            mitraForm.gpsLongitude !== '' &&
+            mitraForm.gpsLongitude != null &&
+            mitraForm.gpsAddress ? (
+              <>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                  <p className="text-xs font-black text-emerald-800">
+                    📍 Recorded GPS Location
+                  </p>
+
+                  <p className="mt-2 break-words text-sm leading-relaxed text-gray-800">
+                    {mitraForm.gpsAddress}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-xl border border-gray-200 bg-gray-50 p-3">
+                    <p className="text-[11px] font-bold uppercase text-gray-500">
+                      Latitude
+                    </p>
+
+                    <p className="mt-1 break-all text-xs font-bold text-gray-900">
+                      {Number(
+                        mitraForm.gpsLatitude,
+                      ).toFixed(6)}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-gray-200 bg-gray-50 p-3">
+                    <p className="text-[11px] font-bold uppercase text-gray-500">
+                      Longitude
+                    </p>
+
+                    <p className="mt-1 break-all text-xs font-bold text-gray-900">
+                      {Number(
+                        mitraForm.gpsLongitude,
+                      ).toFixed(6)}
+                    </p>
+                  </div>
+                </div>
+
+                <a
+                  href={`https://www.google.com/maps?q=${encodeURIComponent(
+                    `${mitraForm.gpsLatitude},${mitraForm.gpsLongitude}`,
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex w-full items-center justify-center rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5 text-xs font-bold text-blue-700"
+                >
+                  📍 View Location on Map
+                </a>
+              </>
+            ) : (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-800">
+                This shop photo does not have
+                complete GPS location details.
+                Capture a new GPS shop photo
+                to record its current location.
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="rounded-xl border-2 border-dashed border-gray-300 bg-gray-50 px-4 py-6 text-center">
+          <div className="text-3xl">📷</div>
+
+          <p className="mt-2 text-sm font-bold text-gray-700">
+            No Shop Photo Attached
+          </p>
+
+          <p className="mt-1 text-xs text-gray-500">
+            Capture a live shop photo with
+            its geographical location.
+          </p>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={
+            uploadingShopPhoto ||
+            showGpsShopCamera
+          }
+          onClick={() =>
+            setShowGpsShopCamera(true)
+          }
+          className="inline-flex flex-1 items-center justify-center rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+        >
+          {uploadingShopPhoto
+            ? 'Uploading GPS Shop Photo...'
+            : mitraForm.shopPhotoUrl
+              ? '📷 Retake GPS Shop Photo'
+              : '📷 Capture GPS Shop Photo'}
+        </button>
+
+        {mitraForm.shopPhotoUrl && (
+          <button
+            type="button"
+            disabled={
+              uploadingShopPhoto ||
+              showGpsShopCamera
+            }
+            onClick={() => {
+              if (
+                !window.confirm(
+                  'Remove the shop photo and its associated GPS location?',
+                )
+              ) {
+                return;
+              }
+
+              setMitraForm(
+                (prev: any) => ({
+                  ...prev,
+                  shopPhotoUrl: '',
+                  gpsLatitude: '',
+                  gpsLongitude: '',
+                  gpsAddress: '',
+                }),
+              );
+            }}
+            className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50"
+          >
+            Remove Photo
+          </button>
+        )}
+      </div>
+
+      <p className="text-xs leading-relaxed text-gray-500">
+        GPS details are automatically fetched
+        from the device and cannot be manually
+        edited here. Camera and location
+        permissions are required.
+      </p>
+    </div>
+  </div>
+
+  {showGpsShopCamera && (
+    <GpsShopCamera
+      onCapture={uploadShopPhoto}
+      onClose={() =>
+        setShowGpsShopCamera(false)
       }
-
-      event.target.value = '';
-    }}
-  />
-</div>
-
-  <label className="flex cursor-pointer items-center justify-center rounded-xl border border-gray-300 bg-white px-4 py-3 text-sm font-bold text-gray-700 hover:bg-gray-50">
-    🖼️ Upload from Gallery
-
-    <input
-      type="file"
-      accept="image/jpeg,image/png,image/webp"
-      disabled={uploadingShopPhoto}
-      className="hidden"
-      onChange={async (event) => {
-        const file = event.target.files?.[0];
-
-        if (file) {
-          await uploadShopPhoto(file);
-        }
-
-        event.target.value = '';
-      }}
     />
-  </label>
-</div>
-
-  {uploadingShopPhoto && (
-    <p className="mt-2 text-xs font-semibold text-blue-600">
-      Uploading shop photo...
-    </p>
-  )}
-
-  
-{mitraForm.shopPhotoUrl && (
-  <div className="mt-3">
-    <div className="max-h-80 w-full max-w-sm overflow-auto rounded-xl border border-gray-200 bg-gray-50">
-      <img
-        src={mitraForm.shopPhotoUrl}
-        alt="Solar Mitra shop"
-        className="block h-auto w-full object-contain"
-      />
-    </div>
-
-
-      <button
-        type="button"
-        onClick={() =>
-          setMitraForm(
-            (prev: any) => ({
-              ...prev,
-              shopPhotoUrl: '',
-            }),
-          )
-        }
-        className="mt-2 text-xs font-bold text-red-600"
-      >
-        Remove Photo
-      </button>
-    </div>
   )}
 </div>
                 </div>
@@ -11629,23 +11633,26 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
 
               <div className="flex justify-end gap-3 border-t pt-5">
                 <button
-                  type="button"
-                  onClick={() =>
-                    setShowMitraModal(
-                      false,
-                    )
-                  }
-                  className="rounded-xl border border-gray-300 px-5 py-2.5 text-sm font-bold text-gray-700"
-                >
-                  Cancel
-                </button>
+  type="button"
+  disabled={
+    saving ||
+    uploadingShopPhoto ||
+    showGpsShopCamera
+  }
+  onClick={() =>
+    setShowMitraModal(false)
+  }
+  className="rounded-xl border border-gray-300 px-5 py-2.5 text-sm font-bold text-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
+>
+  Cancel
+</button>
 
                 <button
                   type="submit"
                   disabled={
   saving ||
   uploadingShopPhoto ||
-  capturingGps
+showGpsShopCamera
 }
                   className="rounded-xl bg-orange-600 px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50"
                 >
