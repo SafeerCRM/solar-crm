@@ -3463,6 +3463,46 @@ return {
       ? projectMap.get(Number(activity.projectId))
       : null;
 
+    let feedback: string | null = null;
+
+    const payload = message.metaPayload as {
+      type?: string;
+      interactive?: {
+        type?: string;
+        nfm_reply?: {
+          response_json?: unknown;
+        };
+      };
+    } | null | undefined;
+
+    if (
+      payload?.type === 'interactive' &&
+      payload?.interactive?.type === 'nfm_reply'
+    ) {
+      try {
+        const responseJson =
+          payload.interactive.nfm_reply?.response_json;
+
+        const parsed =
+          typeof responseJson === 'string'
+            ? JSON.parse(responseJson)
+            : responseJson;
+
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          typeof parsed.feedback === 'string'
+        ) {
+          feedback =
+            parsed.feedback.trim().slice(0, 2000) || null;
+        }
+      } catch {
+        // Keep historical ratings readable even if
+        // the stored Flow response cannot be parsed.
+      }
+    }
+
     return {
       id: message.id,
       activityId,
@@ -3475,6 +3515,7 @@ return {
       projectOwnerName: project?.projectOwnerName || '',
       projectOwnerRole: project?.projectOwnerRole || '',
       rating: Number(message.messageBody),
+      feedback,
       submittedAt: message.createdAt,
     };
   }),

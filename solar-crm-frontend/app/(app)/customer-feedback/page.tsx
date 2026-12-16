@@ -17,6 +17,7 @@ type Feedback = {
   projectOwnerName: string;
   projectOwnerRole: string;
   rating: number;
+  feedback?: string | null;
   submittedAt: string;
 };
 
@@ -153,7 +154,7 @@ export default function CustomerFeedbackPage() {
           Customer Feedback
         </h1>
         <p className="mt-1 text-sm text-gray-500">
-          WhatsApp ratings received after solar installation activities.
+          WhatsApp ratings and written feedback received after solar installation activities.
         </p>
       </div>
 
@@ -274,6 +275,7 @@ export default function CustomerFeedbackPage() {
                   <th className="px-5 py-4">Project</th>
                   <th className="px-5 py-4">Activity</th>
                   <th className="px-5 py-4">Rating</th>
+                  <th className="px-5 py-4">Customer Feedback</th>
                   <th className="px-5 py-4">Project Owner</th>
                   <th className="px-5 py-4">Submitted</th>
                 </tr>
@@ -317,6 +319,18 @@ export default function CustomerFeedbackPage() {
                       {renderStars(item.rating)}
                       <div className="mt-1 text-xs font-medium text-gray-500">
                         {item.rating}/5
+                      </div>
+                    </td>
+
+                    <td className="px-5 py-4 align-top">
+                      <div className="w-[240px] sm:w-[300px]">
+                        {item.feedback?.trim() ? (
+                          <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-gray-700 [overflow-wrap:anywhere]">
+                            {item.feedback}
+                          </p>
+                        ) : (
+                          <span className="text-gray-400">—</span>
+                        )}
                       </div>
                     </td>
 
