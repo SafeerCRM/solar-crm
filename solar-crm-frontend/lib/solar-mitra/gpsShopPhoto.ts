@@ -63,6 +63,41 @@ if (accuracy > 100) {
     position.timestamp,
   ).toISOString();
 
+    const { address, locality } =
+    await reverseGeocodeShopLocation(
+      latitude,
+      longitude,
+    );
+
+  return {
+    latitude,
+    longitude,
+    accuracy,
+    address,
+    locality,
+    capturedAt,
+  };
+}
+
+export async function reverseGeocodeShopLocation(
+  latitude: number,
+  longitude: number,
+): Promise<{
+  address: string;
+  locality: string;
+}> {
+  if (
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    Math.abs(latitude) > 90 ||
+    Math.abs(longitude) > 180 ||
+    (latitude === 0 && longitude === 0)
+  ) {
+    throw new Error(
+      'Valid GPS coordinates are required.',
+    );
+  }
+
   const params = new URLSearchParams({
     format: 'jsonv2',
     lat: String(latitude),
@@ -102,40 +137,36 @@ if (accuracy > 100) {
     ).trim();
 
     const locality = Array.from(
-  new Set(
-    [
-      details.neighbourhood,
-      details.quarter,
-      details.suburb,
-      details.residential,
-      details.hamlet,
-      details.locality,
-      details.city_district,
-      details.village,
-      details.town,
-      details.municipality,
-      details.city,
-    ]
-      .map((value) =>
-        String(value || '').trim(),
-      )
-      .filter(Boolean),
-  ),
-).join(', ');
+      new Set(
+        [
+          details.neighbourhood,
+          details.quarter,
+          details.suburb,
+          details.residential,
+          details.hamlet,
+          details.locality,
+          details.city_district,
+          details.village,
+          details.town,
+          details.municipality,
+          details.city,
+        ]
+          .map((value) =>
+            String(value || '').trim(),
+          )
+          .filter(Boolean),
+      ),
+    ).join(', ');
 
     if (!address) {
       throw new Error(
-        'GPS coordinates captured, but the geographical address could not be found. Please retry.',
+        'The geographical address could not be found for these GPS coordinates.',
       );
     }
 
     return {
-      latitude,
-      longitude,
-      accuracy,
       address,
       locality,
-      capturedAt,
     };
   } finally {
     window.clearTimeout(timeout);

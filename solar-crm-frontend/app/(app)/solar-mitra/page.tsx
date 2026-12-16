@@ -36,6 +36,7 @@ import MyEarnings from './components/MyEarnings';
 import NetworkManagement from './components/NetworkManagement';
 import IncentiveSettlementModal from './components/IncentiveSettlementModal';
 import GpsShopCamera from './components/GpsShopCamera';
+import RecordedGpsLocation from './components/RecordedGpsLocation';
 
 import type {
   ShopPhotoLocation,
@@ -11048,105 +11049,47 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
     </div>
 
     <div className="space-y-4 p-4">
-      {mitraForm.shopPhotoUrl ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <div className="overflow-hidden rounded-xl border border-gray-200 bg-gray-50">
-            <a
-              href={mitraForm.shopPhotoUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="block"
-            >
-              <img
-                src={mitraForm.shopPhotoUrl}
-                alt="Solar Mitra shop photo"
-                className="block max-h-96 w-full object-contain"
-              />
-            </a>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+  {mitraForm.shopPhotoUrl ? (
+    <div className="overflow-hidden rounded-xl border border-gray-200 bg-gray-50">
+      <a
+        href={mitraForm.shopPhotoUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="block"
+      >
+        <img
+          src={mitraForm.shopPhotoUrl}
+          alt="Solar Mitra shop photo"
+          className="block max-h-96 w-full object-contain"
+        />
+      </a>
 
-            <p className="border-t border-gray-200 p-2 text-center text-xs font-medium text-gray-500">
-              Tap photo to view full size
-            </p>
-          </div>
+      <p className="border-t border-gray-200 p-2 text-center text-xs font-medium text-gray-500">
+        Tap photo to view full size
+      </p>
+    </div>
+  ) : (
+    <div className="flex min-h-44 flex-col items-center justify-center rounded-xl border-2 border-dashed border-gray-300 bg-gray-50 px-4 py-6 text-center">
+      <div className="text-3xl">📷</div>
 
-          <div className="space-y-3">
-            {mitraForm.gpsLatitude !== '' &&
-            mitraForm.gpsLatitude != null &&
-            mitraForm.gpsLongitude !== '' &&
-            mitraForm.gpsLongitude != null &&
-            mitraForm.gpsAddress ? (
-              <>
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-                  <p className="text-xs font-black text-emerald-800">
-                    📍 Recorded GPS Location
-                  </p>
+      <p className="mt-2 text-sm font-bold text-gray-700">
+        No Shop Photo Attached
+      </p>
 
-                  <p className="mt-2 break-words text-sm leading-relaxed text-gray-800">
-                    {mitraForm.gpsAddress}
-                  </p>
-                </div>
+      <p className="mt-1 text-xs text-gray-500">
+        Capture a shop photo with its
+        current geographical location.
+      </p>
+    </div>
+  )}
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-xl border border-gray-200 bg-gray-50 p-3">
-                    <p className="text-[11px] font-bold uppercase text-gray-500">
-                      Latitude
-                    </p>
-
-                    <p className="mt-1 break-all text-xs font-bold text-gray-900">
-                      {Number(
-                        mitraForm.gpsLatitude,
-                      ).toFixed(6)}
-                    </p>
-                  </div>
-
-                  <div className="rounded-xl border border-gray-200 bg-gray-50 p-3">
-                    <p className="text-[11px] font-bold uppercase text-gray-500">
-                      Longitude
-                    </p>
-
-                    <p className="mt-1 break-all text-xs font-bold text-gray-900">
-                      {Number(
-                        mitraForm.gpsLongitude,
-                      ).toFixed(6)}
-                    </p>
-                  </div>
-                </div>
-
-                <a
-                  href={`https://www.google.com/maps?q=${encodeURIComponent(
-                    `${mitraForm.gpsLatitude},${mitraForm.gpsLongitude}`,
-                  )}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex w-full items-center justify-center rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5 text-xs font-bold text-blue-700"
-                >
-                  📍 View Location on Map
-                </a>
-              </>
-            ) : (
-              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-800">
-                This shop photo does not have
-                complete GPS location details.
-                Capture a new GPS shop photo
-                to record its current location.
-              </div>
-            )}
-          </div>
-        </div>
-      ) : (
-        <div className="rounded-xl border-2 border-dashed border-gray-300 bg-gray-50 px-4 py-6 text-center">
-          <div className="text-3xl">📷</div>
-
-          <p className="mt-2 text-sm font-bold text-gray-700">
-            No Shop Photo Attached
-          </p>
-
-          <p className="mt-1 text-xs text-gray-500">
-            Capture a live shop photo with
-            its geographical location.
-          </p>
-        </div>
-      )}
+  <RecordedGpsLocation
+    latitude={mitraForm.gpsLatitude}
+    longitude={mitraForm.gpsLongitude}
+    address={mitraForm.gpsAddress}
+  />
+</div>
 
       <div className="flex flex-wrap items-center gap-2">
         <button
@@ -11201,10 +11144,12 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
       </div>
 
       <p className="text-xs leading-relaxed text-gray-500">
-        GPS details are automatically fetched
-        from the device and cannot be manually
-        edited here. Camera and location
-        permissions are required.
+       GPS details are automatically recorded
+during shop photo capture. Previously
+recorded GPS coordinates can also be
+used to fetch geographical addresses
+for verification without changing
+saved information.
       </p>
     </div>
   </div>
