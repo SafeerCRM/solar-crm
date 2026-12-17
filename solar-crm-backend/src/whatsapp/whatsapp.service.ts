@@ -98,7 +98,7 @@ export class WhatsappService
     name: 'Staff Complaint Resolution Feedback',
     triggerType: WhatsappAutomationTriggerType.EVENT,
     recipientType: WhatsappRecipientType.STAFF,
-    templateName: 'complaint_resolution_feedback_hi',
+    templateName: '_complaint_resolution_feedback_hi',
     templateLanguage: 'hi',
     triggerOffsetMinutes: null,
     repeatAfterMinutes: null,
@@ -111,7 +111,7 @@ export class WhatsappService
     name: 'Customer Complaint Resolution Feedback',
     triggerType: WhatsappAutomationTriggerType.EVENT,
     recipientType: WhatsappRecipientType.CUSTOMER,
-    templateName: 'complaint_resolution_feedback_hi',
+    templateName: '_complaint_resolution_feedback_hi',
     templateLanguage: 'hi',
     triggerOffsetMinutes: null,
     repeatAfterMinutes: null,
@@ -2126,7 +2126,7 @@ async executeAutomation(
     }
 
     if (
-      templateName !== 'complaint_resolution_feedback_hi' ||
+      templateName !== '_complaint_resolution_feedback_hi' ||
       templateLanguage !== 'hi'
     ) {
       return {
