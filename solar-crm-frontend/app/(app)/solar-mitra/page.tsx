@@ -3044,6 +3044,138 @@ const referralPerformance = useMemo(() => {
   };
 }, [mitras, filteredReferrals]);
 
+const zeroReferralMitras = useMemo(() => {
+  const mitrasWithReferrals = new Set(
+    referrals.map((referral) =>
+      Number(referral.solarMitraId),
+    ),
+  );
+
+  return mitras
+    .filter(
+      (mitra) =>
+        !mitrasWithReferrals.has(
+          Number(mitra.id),
+        ),
+    )
+    .sort((a, b) =>
+      (a.createdByName || '').localeCompare(
+        b.createdByName || '',
+      ) ||
+      (a.name || '').localeCompare(
+        b.name || '',
+      ),
+    );
+}, [mitras, referrals]);
+
+const [refreshingZeroReferrals, setRefreshingZeroReferrals] =
+  useState(false);
+
+const refreshZeroReferralReport = async () => {
+  if (refreshingZeroReferrals) return;
+
+  setRefreshingZeroReferrals(true);
+
+  try {
+    await Promise.all([
+      loadMitras(),
+      loadReferrals(),
+    ]);
+  } catch (error) {
+    console.error(
+      'Unable to refresh zero referral report',
+      error,
+    );
+
+    alert(
+      'Unable to refresh the report. Please try again.',
+    );
+  } finally {
+    setRefreshingZeroReferrals(false);
+  }
+};
+
+const exportZeroReferralMitrasCsv = () => {
+  if (
+    refreshingZeroReferrals ||
+    zeroReferralMitras.length === 0
+  ) {
+    return;
+  }
+
+  const escapeCsv = (value: unknown) => {
+    let text = String(value ?? '');
+
+    if (/^\s*[=+\-@]/.test(text)) {
+      text = "'" + text;
+    }
+
+    return `"${text.replace(/"/g, '""')}"`;
+  };
+
+  const headers = [
+    'Solar Mitra ID',
+    'Solar Mitra Name',
+    'Shop Name',
+    'Contact Number',
+    'City',
+    'Area',
+    'Created By',
+    'Referral Count',
+  ];
+
+  const rows = zeroReferralMitras.map(
+    (mitra) => [
+      mitra.id,
+      mitra.name,
+      mitra.businessName,
+      mitra.primaryPhone,
+      mitra.city,
+      mitra.area,
+      mitra.createdByName || 'Unknown Creator',
+      0,
+    ],
+  );
+
+  const csv = [
+    headers,
+    ...rows,
+  ]
+    .map((row) =>
+      row.map(escapeCsv).join(','),
+    )
+    .join('\r\n');
+
+  const blob = new Blob(
+    ['\uFEFF', csv],
+    {
+      type: 'text/csv;charset=utf-8;',
+    },
+  );
+
+  const url = URL.createObjectURL(blob);
+
+  const link = document.createElement('a');
+
+  link.href = url;
+
+  link.download =
+    `Solar_Mitras_Zero_Referrals_${new Date()
+      .toISOString()
+      .slice(0, 10)}.csv`;
+
+  document.body.appendChild(link);
+
+  link.click();
+
+  link.remove();
+
+  window.setTimeout(
+    () => URL.revokeObjectURL(url),
+    1000,
+  );
+};
+
   const filteredPayouts =
     useMemo(() => {
       const search =
@@ -9224,6 +9356,144 @@ setShowReferralMitraOptions(false);
       </table>
     </div>
   </div>
+</div>
+
+<div className="mt-4 overflow-hidden rounded-xl border border-gray-200 bg-white">
+  <details className="group">
+    <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 bg-gray-50 px-4 py-3">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <span className="text-xs text-gray-500 transition-transform group-open:rotate-90">
+          ▶
+        </span>
+
+        <div>
+          <h3 className="text-sm font-bold text-gray-900">
+            Solar Mitras with Zero Referrals
+          </h3>
+
+          <p className="mt-0.5 text-[11px] text-gray-500">
+            All-time · Click to expand
+          </p>
+        </div>
+
+        <span className="rounded-full bg-red-100 px-3 py-1 text-xs font-black text-red-700">
+          {refreshingZeroReferrals
+            ? '...'
+            : zeroReferralMitras.length.toLocaleString('en-IN')}
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={refreshingZeroReferrals}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void refreshZeroReferralReport();
+          }}
+          className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+        >
+          {refreshingZeroReferrals
+            ? 'Refreshing...'
+            : '↻ Refresh'}
+        </button>
+
+        <button
+          type="button"
+          disabled={
+            refreshingZeroReferrals ||
+            zeroReferralMitras.length === 0
+          }
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            exportZeroReferralMitrasCsv();
+          }}
+          className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+        >
+          ↓ Export CSV
+        </button>
+      </div>
+    </summary>
+
+    <div className="max-h-80 overflow-auto border-t border-gray-200">
+      <table className="w-full min-w-[900px] text-left text-xs">
+        <thead className="sticky top-0 z-10 bg-gray-100 text-gray-600">
+          <tr>
+            <th className="px-3 py-2">ID</th>
+            <th className="px-3 py-2">Solar Mitra</th>
+            <th className="px-3 py-2">Shop Name</th>
+            <th className="px-3 py-2">Contact Number</th>
+            <th className="px-3 py-2">City</th>
+            <th className="px-3 py-2">Area</th>
+            <th className="px-3 py-2">Created By</th>
+            <th className="px-3 py-2 text-center">
+              Referrals
+            </th>
+          </tr>
+        </thead>
+
+        <tbody>
+          {zeroReferralMitras.map((mitra) => (
+            <tr
+              key={mitra.id}
+              className="border-t border-gray-100 hover:bg-gray-50"
+            >
+              <td className="px-3 py-2 text-gray-500">
+                #{mitra.id}
+              </td>
+
+              <td className="px-3 py-2 font-semibold text-gray-900">
+                {mitra.name || '—'}
+              </td>
+
+              <td className="px-3 py-2 text-gray-700">
+                {mitra.businessName || '—'}
+              </td>
+
+              <td className="whitespace-nowrap px-3 py-2 text-gray-700">
+                {mitra.primaryPhone || '—'}
+              </td>
+
+              <td className="px-3 py-2 text-gray-700">
+                {mitra.city || '—'}
+              </td>
+
+              <td className="px-3 py-2 text-gray-700">
+                {mitra.area || '—'}
+              </td>
+
+              <td className="px-3 py-2 font-medium text-gray-700">
+                {mitra.createdByName || 'Unknown Creator'}
+              </td>
+
+              <td className="px-3 py-2 text-center font-black text-red-600">
+                0
+              </td>
+            </tr>
+          ))}
+
+          {zeroReferralMitras.length === 0 && (
+            <tr>
+              <td
+                colSpan={8}
+                className="px-4 py-8 text-center text-gray-500"
+              >
+                No Solar Mitras with zero referrals found.
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+
+    <div className="border-t border-gray-200 bg-gray-50 px-4 py-2 text-[11px] text-gray-500">
+      All-time referral history. Independent of
+      the selected referral filters.
+      Refresh to fetch the latest data.
+    </div>
+  </details>
 </div>
 
           <div className="mt-5 space-y-4">
