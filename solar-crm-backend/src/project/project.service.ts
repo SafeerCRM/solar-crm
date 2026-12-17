@@ -35827,6 +35827,11 @@ if (approvalNote) {
     );
   }
 
+  const locationTehsilCode =
+    await this.validateBranchTehsilCode(
+      data.locationTehsilCode,
+    );
+
   const branch =
     this.projectBranchRepository.create({
       name: data.name.trim(),
@@ -35834,11 +35839,10 @@ if (approvalNote) {
       city: data.city || '',
       address: data.address || '',
       isActive: data.isActive !== false,
+      locationTehsilCode,
     });
 
-  return this.projectBranchRepository.save(
-    branch,
-  );
+  return this.projectBranchRepository.save(branch);
 }
 
 async getBranches() {
@@ -35874,6 +35878,277 @@ async deleteBranch(id: number) {
     message:
       'Branch deleted successfully',
   };
+}
+
+
+async getCrmLocationStates() {
+  return this.projectBranchRepository.query(`
+    SELECT code, name
+    FROM public.crm_location_state
+    ORDER BY name, code
+  `);
+}
+
+async getCrmLocationDistricts(stateCode: number) {
+  return this.projectBranchRepository.query(`
+    SELECT
+      code,
+      name,
+      state_code AS "stateCode"
+    FROM public.crm_location_district
+    WHERE state_code = $1
+    ORDER BY name, code
+  `, [stateCode]);
+}
+
+async getCrmLocationTehsils(districtCode: number) {
+  return this.projectBranchRepository.query(`
+    SELECT
+      code,
+      name,
+      district_code AS "districtCode"
+    FROM public.crm_location_tehsil
+    WHERE district_code = $1
+    ORDER BY name, code
+  `, [districtCode]);
+}
+
+private async validateBranchTehsilCode(
+  value: any,
+): Promise<number | null> {
+  if (
+    value === undefined ||
+    value === null ||
+    value === ''
+  ) {
+    return null;
+  }
+
+  if (
+    typeof value !== 'number' &&
+    typeof value !== 'string'
+  ) {
+    throw new BadRequestException(
+      'Invalid tehsil code',
+    );
+  }
+
+  const code = Number(value);
+
+  if (
+    !Number.isSafeInteger(code) ||
+    code <= 0 ||
+    code > 2147483647
+  ) {
+    throw new BadRequestException(
+      'Invalid tehsil code',
+    );
+  }
+
+  const rows =
+    await this.projectBranchRepository.query(`
+      SELECT code
+      FROM public.crm_location_tehsil
+      WHERE code = $1
+    `, [code]);
+
+  if (!rows.length) {
+    throw new BadRequestException(
+      'Selected tehsil does not exist',
+    );
+  }
+
+  return code;
+}
+
+async getBranchSettings() {
+  return this.projectBranchRepository.query(`
+    SELECT
+      b.*,
+      t.name AS "tehsilName",
+      d.code AS "districtCode",
+      d.name AS "districtName",
+      s.code AS "stateCode",
+      s.name AS "stateName"
+    FROM public.project_branch b
+    LEFT JOIN public.crm_location_tehsil t
+      ON t.code = b."locationTehsilCode"
+    LEFT JOIN public.crm_location_district d
+      ON d.code = t.district_code
+    LEFT JOIN public.crm_location_state s
+      ON s.code = d.state_code
+    ORDER BY b."isActive" DESC NULLS LAST,
+             b.name, b.id
+  `);
+}
+
+async updateBranchSettings(
+  id: number,
+  data: any,
+) {
+  const branch =
+    await this.projectBranchRepository.findOne({
+      where: { id },
+    });
+
+  if (!branch) {
+    throw new NotFoundException(
+      'Branch not found',
+    );
+  }
+
+  if (data?.name !== undefined) {
+    if (
+      typeof data.name !== 'string' ||
+      !data.name.trim()
+    ) {
+      throw new BadRequestException(
+        'Branch name is required',
+      );
+    }
+
+    branch.name = data.name.trim();
+  }
+
+  for (const field of [
+    'code',
+    'city',
+    'address',
+  ] as const) {
+    if (data?.[field] !== undefined) {
+      if (typeof data[field] !== 'string') {
+        throw new BadRequestException(
+          'Invalid branch ' + field,
+        );
+      }
+
+      branch[field] = data[field].trim();
+    }
+  }
+
+  if (data?.isActive !== undefined) {
+    if (typeof data.isActive !== 'boolean') {
+      throw new BadRequestException(
+        'Invalid active status',
+      );
+    }
+
+    branch.isActive = data.isActive;
+  }
+
+  if (data?.locationTehsilCode !== undefined) {
+    branch.locationTehsilCode =
+      await this.validateBranchTehsilCode(
+        data.locationTehsilCode,
+      );
+  }
+
+  return this.projectBranchRepository.save(branch);
+}
+
+async getCrmServiceLocations() {
+  return this.projectBranchRepository.query(`
+    SELECT
+      sl.id,
+      sl.tehsil_code AS "tehsilCode",
+      sl.is_active AS "isActive",
+      sl.created_at AS "createdAt",
+      sl.updated_at AS "updatedAt",
+      t.name AS "tehsilName",
+      d.code AS "districtCode",
+      d.name AS "districtName",
+      s.code AS "stateCode",
+      s.name AS "stateName"
+    FROM public.crm_service_location sl
+    JOIN public.crm_location_tehsil t
+      ON t.code = sl.tehsil_code
+    JOIN public.crm_location_district d
+      ON d.code = t.district_code
+    JOIN public.crm_location_state s
+      ON s.code = d.state_code
+    ORDER BY sl.is_active DESC,
+             s.name, d.name, t.name, sl.id
+  `);
+}
+
+async createCrmServiceLocation(data: any) {
+  const tehsilCode =
+    await this.validateBranchTehsilCode(
+      data?.tehsilCode,
+    );
+
+  if (tehsilCode === null) {
+    throw new BadRequestException(
+      'Tehsil is required',
+    );
+  }
+
+  const rows =
+    await this.projectBranchRepository.query(`
+      INSERT INTO public.crm_service_location (
+        tehsil_code,
+        is_active
+      )
+      VALUES ($1, true)
+      ON CONFLICT (tehsil_code)
+      DO UPDATE SET
+        is_active = true,
+        updated_at = CASE
+          WHEN crm_service_location.is_active = false
+          THEN now()
+          ELSE crm_service_location.updated_at
+        END
+      RETURNING
+        id,
+        tehsil_code AS "tehsilCode",
+        is_active AS "isActive",
+        created_at AS "createdAt",
+        updated_at AS "updatedAt"
+    `, [tehsilCode]);
+
+  return rows[0];
+}
+
+async updateCrmServiceLocation(
+  id: number,
+  data: any,
+) {
+  if (typeof data?.isActive !== 'boolean') {
+    throw new BadRequestException(
+      'Valid active status is required',
+    );
+  }
+
+  const rows =
+    await this.projectBranchRepository.query(`
+      WITH updated AS (
+        UPDATE public.crm_service_location
+        SET
+          is_active = $2,
+          updated_at = CASE
+            WHEN is_active IS DISTINCT FROM $2
+            THEN now()
+            ELSE updated_at
+          END
+        WHERE id = $1
+        RETURNING *
+      )
+      SELECT
+        id,
+        tehsil_code AS "tehsilCode",
+        is_active AS "isActive",
+        created_at AS "createdAt",
+        updated_at AS "updatedAt"
+      FROM updated
+    `, [id, data.isActive]);
+
+  if (!rows.length) {
+    throw new NotFoundException(
+      'Service location not found',
+    );
+  }
+
+  return rows[0];
 }
 
 async getPurchaseOrders(filters: {

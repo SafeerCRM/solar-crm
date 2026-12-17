@@ -1059,6 +1059,79 @@ getProjectMaterialRequests(
   );
 }
 
+
+@Get('location-master/states')
+getCrmLocationStates() {
+  return this.projectService.getCrmLocationStates();
+}
+
+@Get('location-master/districts')
+getCrmLocationDistricts(
+  @Query('stateCode', ParseIntPipe)
+  stateCode: number,
+) {
+  return this.projectService.getCrmLocationDistricts(
+    stateCode,
+  );
+}
+
+@Get('location-master/tehsils')
+getCrmLocationTehsils(
+  @Query('districtCode', ParseIntPipe)
+  districtCode: number,
+) {
+  return this.projectService.getCrmLocationTehsils(
+    districtCode,
+  );
+}
+
+@Roles('OWNER')
+@Get('branch-settings')
+getBranchSettings() {
+  return this.projectService.getBranchSettings();
+}
+
+@Roles('OWNER')
+@Patch('branch-settings/:id')
+updateBranchSettings(
+  @Param('id', ParseIntPipe) id: number,
+  @Body() body: any,
+) {
+  return this.projectService.updateBranchSettings(
+    id,
+    body,
+  );
+}
+
+@Roles('OWNER')
+@Get('service-locations')
+getCrmServiceLocations() {
+  return this.projectService.getCrmServiceLocations();
+}
+
+@Roles('OWNER')
+@Post('service-locations')
+createCrmServiceLocation(
+  @Body() body: any,
+) {
+  return this.projectService.createCrmServiceLocation(
+    body,
+  );
+}
+
+@Roles('OWNER')
+@Patch('service-locations/:id')
+updateCrmServiceLocation(
+  @Param('id', ParseIntPipe) id: number,
+  @Body() body: any,
+) {
+  return this.projectService.updateCrmServiceLocation(
+    id,
+    body,
+  );
+}
+
+@Roles('OWNER')
 @Post('branch')
 createBranch(@Body() body: any) {
   return this.projectService.createBranch(
@@ -1071,6 +1144,7 @@ getBranches() {
   return this.projectService.getBranches();
 }
 
+@Roles('OWNER')
 @Patch('branch/:id/delete')
 deleteBranch(
   @Param('id') id: string,

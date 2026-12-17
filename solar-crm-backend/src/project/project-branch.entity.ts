@@ -26,6 +26,9 @@ export class ProjectBranch {
   @Column({ default: true })
   isActive: boolean;
 
+  @Column({ type: 'integer', nullable: true })
+  locationTehsilCode: number | null;
+
   @CreateDateColumn()
   createdAt: Date;
 
