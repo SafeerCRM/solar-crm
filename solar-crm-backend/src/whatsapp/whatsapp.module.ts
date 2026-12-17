@@ -1,3 +1,5 @@
+import { ComplaintResolutionFeedbackService } from './complaint-resolution-feedback.service';
+import { ComplaintResolutionFeedback } from './complaint-resolution-feedback.entity';
 import {
   Module,
   forwardRef,
@@ -21,6 +23,7 @@ import {
   imports: [
     forwardRef(() => MeetingAccountabilityModule),
     TypeOrmModule.forFeature([
+      ComplaintResolutionFeedback,
   WhatsappMessage,
   WhatsappAutomation,
   WhatsappAutomationAudit,
@@ -33,8 +36,8 @@ import {
 
   controllers: [WhatsappController],
 
-  providers: [WhatsappService],
+  providers: [WhatsappService, ComplaintResolutionFeedbackService],
 
-  exports: [WhatsappService],
+  exports: [WhatsappService, ComplaintResolutionFeedbackService],
 })
 export class WhatsappModule {}

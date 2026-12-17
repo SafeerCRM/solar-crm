@@ -3,6 +3,11 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import axios from 'axios';
+import ComplaintResolutionFeedback, {
+  ComplaintFeedbackBadge,
+  type ComplaintFeedbackFields,
+  FEEDBACK_FILTER_OPTIONS,
+} from '@/components/ComplaintResolutionFeedback';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs';
 import { MobileTimePicker } from '@mui/x-date-pickers/MobileTimePicker';
@@ -11,7 +16,7 @@ import { uploadPreparedFile } from '@/app/utils/fileUpload';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL;
 
-type CustomerComplaint = {
+type CustomerComplaint = ComplaintFeedbackFields & {
   id: number;
   customerId?: number;
   customerCode?: string;
@@ -119,6 +124,7 @@ const [complaintProofUploadingId, setComplaintProofUploadingId] =
     subject: '',
     projectStage: '',
     status: '',
+      feedbackStatus: '',
     fromDate: '',
     toDate: '',
     serviceFromDate: '',
@@ -139,7 +145,10 @@ const [complaintProofUploadingId, setComplaintProofUploadingId] =
     return token ? { Authorization: `Bearer ${token}` } : {};
   };
 
-  const fetchComplaints = async (targetPage = page) => {
+  const fetchComplaints = async (
+    targetPage = page,
+    requestFilters = filters,
+  ) => {
     try {
       setLoading(true);
 
@@ -147,7 +156,7 @@ const [complaintProofUploadingId, setComplaintProofUploadingId] =
         params: {
   page: targetPage,
   limit,
-  ...filters,
+  ...requestFilters,
   showHidden: showHiddenComplaints
     ? 'true'
     : 'false',
@@ -481,20 +490,23 @@ const uploadComplaintProofs = async (
   };
 
   const clearFilters = () => {
-    setFilters({
+    const clearedFilters = {
       customerSearch: '',
       branchName: '',
       projectOwnerName: '',
       subject: '',
       projectStage: '',
       status: '',
+      feedbackStatus: '',
       fromDate: '',
       toDate: '',
       serviceFromDate: '',
       serviceToDate: '',
-    });
+    };
 
-    setTimeout(() => fetchComplaints(1), 0);
+    setFilters(clearedFilters);
+    setPage(1);
+    void fetchComplaints(1, clearedFilters);
   };
 
   useEffect(() => {
@@ -617,6 +629,24 @@ const uploadComplaintProofs = async (
             {SUBJECT_OPTIONS.map((item) => (
               <option key={item} value={item}>
                 {formatLabel(item)}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Resolution Feedback"
+            value={filters.feedbackStatus}
+            onChange={(e) =>
+              setFilters({
+                ...filters,
+                feedbackStatus: e.target.value,
+              })
+            }
+            className="rounded-2xl border p-3"
+          >
+            {FEEDBACK_FILTER_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
               </option>
             ))}
           </select>
@@ -750,6 +780,15 @@ const uploadComplaintProofs = async (
                       </h3>
 
                       <StatusBadge status={item.status} />
+                      {(
+                        item.status === 'RESOLVED' ||
+                        item.status === 'CLOSED'
+                      ) && (
+                        <ComplaintFeedbackBadge
+                          feedback={item.resolutionFeedback}
+                        />
+                      )}
+
                       <PriorityBadge priority={item.priority} />
                       <ProjectStatusBadge status={item.projectStatus} />
                     </div>
@@ -1430,6 +1469,8 @@ function ComplaintDetailModal({
             {item.complaintText || '-'}
           </p>
         </div>
+
+        <ComplaintResolutionFeedback complaint={item} />
 
         <div className="mt-5 rounded-3xl bg-white p-5 shadow-inner">
   <div className="flex flex-wrap items-center justify-between gap-3">

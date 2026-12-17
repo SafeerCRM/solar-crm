@@ -59,6 +59,7 @@ findByDate(
     @Query('department') department?: string,
 @Query('staffName') staffName?: string,
 @Query('followUpDate') followUpDate?: string,
+    @Query('feedbackStatus') feedbackStatus?: string,
     @CurrentUser() user?: any,
   ) {
     return this.staffComplaintService.findAll(
@@ -71,6 +72,7 @@ findByDate(
         department: department || '',
 staffName: staffName || '',
 followUpDate: followUpDate || '',
+        feedbackStatus: feedbackStatus || '',
       },
       user,
     );

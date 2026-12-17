@@ -2,6 +2,10 @@
 
 import { useEffect, useState } from 'react';
 import axios from 'axios';
+import ComplaintResolutionFeedback, {
+  type ComplaintFeedbackFields,
+  FEEDBACK_FILTER_OPTIONS,
+} from '@/components/ComplaintResolutionFeedback';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs';
 import { DateCalendar } from '@mui/x-date-pickers/DateCalendar';
@@ -10,7 +14,7 @@ import dayjs, { Dayjs } from 'dayjs';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL;
 
-type StaffComplaint = {
+type StaffComplaint = ComplaintFeedbackFields & {
   id: number;
   title?: string;
   description?: string;
@@ -119,6 +123,7 @@ export default function StaffComplaintsPage() {
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [feedbackStatusFilter, setFeedbackStatusFilter] = useState('');
   const [priorityFilter, setPriorityFilter] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('');
 const [staffNameFilter, setStaffNameFilter] = useState('');
@@ -187,22 +192,27 @@ const [ownerAudioFiles, setOwnerAudioFiles] =
       : {};
   };
 
-  const fetchComplaints = async () => {
+  const fetchComplaints = async (
+    targetPage = page,
+    resetFilters = false,
+  ) => {
     try {
       setLoading(true);
 
       const res = await axios.get(`${API_BASE_URL}/staff-complaints`, {
         params: {
-  page,
-  limit: 20,
-  search,
-  status: statusFilter,
-  priority: priorityFilter,
-  department: departmentFilter,
-  staffName: staffNameFilter,
-  followUpDate:
-    selectedCalendarDate || followUpDateFilter,
-},
+          page: targetPage,
+          limit: 20,
+          search: resetFilters ? '' : search,
+          status: resetFilters ? '' : statusFilter,
+          feedbackStatus: resetFilters ? '' : feedbackStatusFilter,
+          priority: resetFilters ? '' : priorityFilter,
+          department: resetFilters ? '' : departmentFilter,
+          staffName: resetFilters ? '' : staffNameFilter,
+          followUpDate: resetFilters
+            ? ''
+            : selectedCalendarDate || followUpDateFilter,
+        },
         headers: getHeaders(),
       });
 
@@ -578,6 +588,7 @@ setOwnerAudioFiles((prev) => ({
   const clearFilters = () => {
     setSearch('');
     setStatusFilter('');
+    setFeedbackStatusFilter('');
     setPriorityFilter('');
     setDepartmentFilter('');
 setStaffNameFilter('');
@@ -585,7 +596,9 @@ setFollowUpDateFilter('');
 setSelectedCalendarDate('');
     setPage(1);
 
-    setTimeout(fetchComplaints, 0);
+    if (page === 1) {
+      void fetchComplaints(1, true);
+    }
   };
 
   useEffect(() => {
@@ -886,6 +899,21 @@ setSelectedCalendarDate('');
           </select>
 
           <select
+            aria-label="Resolution Feedback"
+            value={feedbackStatusFilter}
+            onChange={(e) =>
+              setFeedbackStatusFilter(e.target.value)
+            }
+            className="rounded-xl border p-3"
+          >
+            {FEEDBACK_FILTER_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+
+          <select
             value={priorityFilter}
             onChange={(e) => setPriorityFilter(e.target.value)}
             className="rounded-xl border p-3"
@@ -901,7 +929,9 @@ setSelectedCalendarDate('');
             <button
               onClick={() => {
                 setPage(1);
-                fetchComplaints();
+                if (page === 1) {
+                  void fetchComplaints(1);
+                }
               }}
               disabled={loading}
               className="flex-1 rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
@@ -1015,6 +1045,8 @@ setSelectedCalendarDate('');
     )}
   </div>
 )}
+
+                    <ComplaintResolutionFeedback complaint={item} />
 
                     {editingId === item.id && (
                       <div className="mt-4 rounded-xl border bg-white p-4">

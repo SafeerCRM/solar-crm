@@ -1,3 +1,5 @@
+import { ComplaintResolutionFeedbackService } from '../whatsapp/complaint-resolution-feedback.service';
+import { ComplaintFeedbackType } from '../whatsapp/complaint-resolution-feedback.entity';
 import {
   BadRequestException,
   Injectable,
@@ -238,6 +240,7 @@ private readonly meetingService: MeetingService,
 private readonly pushNotificationService: PushNotificationService,
 private readonly iciciPaymentService: IciciPaymentService,
 private readonly whatsappService: WhatsappService,
+private readonly complaintFeedbackService: ComplaintResolutionFeedbackService,
 ) {}
 
 private async getCustomerInstallmentPaymentDetails(
@@ -1309,6 +1312,12 @@ if (query?.projectStage === 'IN_PROGRESS') {
     });
   }
 
+  this.complaintFeedbackService.applyFeedbackFilter(
+    qb,
+    ComplaintFeedbackType.CUSTOMER,
+    query?.feedbackStatus,
+  );
+
   qb.skip(skip).take(limit);
 
   const rawAndEntities = await qb.getRawAndEntities();
@@ -1354,7 +1363,10 @@ const dataWithAttachments = data.map((complaint) => ({
 }));
 
 return {
-  data: dataWithAttachments,
+  data: await this.complaintFeedbackService.attachFeedbackHistory(
+    ComplaintFeedbackType.CUSTOMER,
+    dataWithAttachments,
+  ),
   total,
   page,
   limit,
@@ -2668,7 +2680,20 @@ private async notifyAfterSalesCustomer(
 }
 
   async updateComplaint(id: number, body: any, user: any) {
-    const complaint = await this.complaintRepository.findOne({
+    const {
+      savedComplaint,
+      feedbackId,
+      oldStatus,
+      oldAssignedToName,
+      oldServiceDate,
+      oldStaffRemarks,
+      oldResolutionNote,
+    } = await this.complaintRepository.manager.transaction(
+      async (manager) => {
+        const repository = manager.getRepository(CustomerComplaint);
+
+        const complaint = await repository.findOne({
+          lock: { mode: 'pessimistic_write' },
       where: { id },
     });
 
@@ -2695,7 +2720,46 @@ const oldResolutionNote = complaint.resolutionNote;
       complaint.closedByName = user?.name || user?.email || '';
     }
 
-    const savedComplaint = await this.complaintRepository.save(complaint);
+    const savedComplaint = await repository.save(complaint);
+
+    let feedbackId: number | null = null;
+
+    if (
+      oldStatus !== 'RESOLVED' &&
+      savedComplaint.status === 'RESOLVED' &&
+      !savedComplaint.isHidden
+    ) {
+      feedbackId =
+        await this.complaintFeedbackService.createResolutionFeedback(
+          manager,
+          {
+            complaintType: ComplaintFeedbackType.CUSTOMER,
+            complaintId: savedComplaint.id,
+            recipientId: savedComplaint.customerId,
+            recipientName: savedComplaint.customerName,
+            recipientPhone: savedComplaint.customerPhone,
+            resolvedBy: user?.id || user?.userId || user?.sub || null,
+            resolvedByName: user?.name || user?.email || null,
+            resolvedAt: new Date(),
+          },
+        );
+    }
+
+    return {
+      savedComplaint,
+      feedbackId,
+      oldStatus,
+      oldAssignedToName,
+      oldServiceDate,
+      oldStaffRemarks,
+      oldResolutionNote,
+    };
+      },
+    );
+
+    await this.complaintFeedbackService.dispatchResolutionFeedback(
+      feedbackId,
+    );
 
     if (oldStatus !== savedComplaint.status) {
   await this.addComplaintActivity(

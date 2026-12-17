@@ -1,3 +1,5 @@
+import { ComplaintResolutionFeedbackService } from '../whatsapp/complaint-resolution-feedback.service';
+import { ComplaintFeedbackType } from '../whatsapp/complaint-resolution-feedback.entity';
 import {
   BadRequestException,
   ForbiddenException,
@@ -17,6 +19,8 @@ import { randomUUID } from 'crypto';
 @Injectable()
 export class StaffComplaintService {
   constructor(
+    private readonly complaintFeedbackService: ComplaintResolutionFeedbackService,
+
     @InjectRepository(StaffComplaint)
     private readonly complaintRepository: Repository<StaffComplaint>,
   ) {}
@@ -126,9 +130,22 @@ if (filters?.followUpDate) {
       );
     }
 
+    this.complaintFeedbackService.applyFeedbackFilter(
+      query,
+      ComplaintFeedbackType.STAFF,
+      filters?.feedbackStatus,
+    );
+
     query.orderBy('complaint.createdAt', 'DESC').skip(skip).take(limit);
 
     const [data, total] = await query.getManyAndCount();
+
+    const dataWithFeedback =
+      await this.complaintFeedbackService.attachFeedbackHistory(
+        ComplaintFeedbackType.STAFF,
+        data,
+      );
+
 
     const summaryQuery = this.complaintRepository
       .createQueryBuilder('complaint')
@@ -143,7 +160,7 @@ if (filters?.followUpDate) {
     const allVisible = await summaryQuery.getMany();
 
     return {
-      data,
+      data: dataWithFeedback,
       total,
       page,
       limit,
@@ -250,7 +267,13 @@ if (!isAllowedAudio) {
       throw new ForbiddenException('Only owner can update complaint status');
     }
 
-    const complaint = await this.complaintRepository.findOne({
+    const { savedComplaint, feedbackId } =
+      await this.complaintRepository.manager.transaction(
+        async (manager) => {
+          const repository = manager.getRepository(StaffComplaint);
+
+          const complaint = await repository.findOne({
+            lock: { mode: 'pessimistic_write' },
       where: { id, isHidden: false },
     });
 
@@ -264,6 +287,8 @@ if (!isAllowedAudio) {
     ) {
       throw new BadRequestException('Invalid complaint status');
     }
+
+    const oldStatus = complaint.status;
 
     complaint.status = body?.status || complaint.status;
     complaint.ownerRemarks = body?.ownerRemarks ?? complaint.ownerRemarks;
@@ -281,15 +306,49 @@ complaint.nextAction =
   String(body?.nextAction || '').trim() || (undefined as any);
 
     if (
-      complaint.status === StaffComplaintStatus.RESOLVED ||
-      complaint.status === StaffComplaintStatus.REJECTED
+      oldStatus !== complaint.status &&
+      (
+        complaint.status === StaffComplaintStatus.RESOLVED ||
+        complaint.status === StaffComplaintStatus.REJECTED
+      )
     ) {
       complaint.resolvedBy = user?.id || user?.userId || user?.sub || null;
       complaint.resolvedByName = user?.name || user?.email || '';
       complaint.resolvedAt = new Date();
     }
 
-    return this.complaintRepository.save(complaint);
+    const savedComplaint = await repository.save(complaint);
+
+    let feedbackId: number | null = null;
+
+    if (
+      oldStatus !== StaffComplaintStatus.RESOLVED &&
+      savedComplaint.status === StaffComplaintStatus.RESOLVED
+    ) {
+      feedbackId =
+        await this.complaintFeedbackService.createResolutionFeedback(
+          manager,
+          {
+            complaintType: ComplaintFeedbackType.STAFF,
+            complaintId: savedComplaint.id,
+            recipientId: savedComplaint.createdBy,
+            recipientName: savedComplaint.createdByName,
+            resolvedBy: savedComplaint.resolvedBy,
+            resolvedByName: savedComplaint.resolvedByName,
+            resolvedAt: savedComplaint.resolvedAt || new Date(),
+          },
+        );
+    }
+
+    return { savedComplaint, feedbackId };
+        },
+      );
+
+    await this.complaintFeedbackService.dispatchResolutionFeedback(
+      feedbackId,
+    );
+
+    return savedComplaint;
   }
 
   async hide(

@@ -92,6 +92,34 @@ export class WhatsappService
 {
 
   private readonly defaultAutomations: WhatsappAutomationDefinition[] = [
+
+  {
+    automationKey: 'STAFF_COMPLAINT_RESOLUTION_FEEDBACK',
+    name: 'Staff Complaint Resolution Feedback',
+    triggerType: WhatsappAutomationTriggerType.EVENT,
+    recipientType: WhatsappRecipientType.STAFF,
+    templateName: 'complaint_resolution_feedback_hi',
+    templateLanguage: 'hi',
+    triggerOffsetMinutes: null,
+    repeatAfterMinutes: null,
+    maxRepeatCount: null,
+    description:
+      'Request satisfaction feedback from staff when their complaint is resolved, with an optional reason for dissatisfaction.',
+  },
+  {
+    automationKey: 'CUSTOMER_COMPLAINT_RESOLUTION_FEEDBACK',
+    name: 'Customer Complaint Resolution Feedback',
+    triggerType: WhatsappAutomationTriggerType.EVENT,
+    recipientType: WhatsappRecipientType.CUSTOMER,
+    templateName: 'complaint_resolution_feedback_hi',
+    templateLanguage: 'hi',
+    triggerOffsetMinutes: null,
+    repeatAfterMinutes: null,
+    maxRepeatCount: null,
+    description:
+      'Request satisfaction feedback from customers when their complaint is resolved, with an optional reason for dissatisfaction.',
+  },
+
   {
     automationKey: 'CUSTOMER_PAYMENT_DUE',
     name: 'Customer Payment Due',
@@ -2083,6 +2111,32 @@ async executeAutomation(
 
   let components =
     input.components || [];
+
+  if (
+    [
+      'STAFF_COMPLAINT_RESOLUTION_FEEDBACK',
+      'CUSTOMER_COMPLAINT_RESOLUTION_FEEDBACK',
+    ].includes(input.automationKey)
+  ) {
+    if (this.sendMode !== 'PRODUCTION') {
+      return {
+        sent: false,
+        reason: 'COMPLAINT_FEEDBACK_TEMPLATE_REQUIRES_PRODUCTION',
+      };
+    }
+
+    if (
+      templateName !== 'complaint_resolution_feedback_hi' ||
+      templateLanguage !== 'hi'
+    ) {
+      return {
+        sent: false,
+        reason: 'INVALID_COMPLAINT_FEEDBACK_TEMPLATE',
+      };
+    }
+  }
+
+
 
     if (
   input.automationKey ===

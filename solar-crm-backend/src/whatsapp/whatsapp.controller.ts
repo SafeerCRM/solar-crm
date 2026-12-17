@@ -1,3 +1,4 @@
+import { ComplaintResolutionFeedbackService } from './complaint-resolution-feedback.service';
 import {
   BadRequestException,
   Body,
@@ -30,6 +31,8 @@ import {
 @Controller('webhooks/whatsapp')
 export class WhatsappController {
   constructor(
+    private readonly complaintFeedbackService: ComplaintResolutionFeedbackService,
+
   private readonly whatsappService: WhatsappService,
 
   private readonly meetingAssignmentWhatsappResponseService:
@@ -357,6 +360,19 @@ async getAutomationManagementAuditHistory(
               payload: message,
             },
           );
+
+        try {
+          await this.complaintFeedbackService.handleIncomingMessage(
+            message,
+          );
+        } catch (error) {
+          console.error(
+            'Complaint feedback webhook processing failed',
+            error,
+          );
+        }
+
+
 
           try {
   await this.whatsappService.processCustomerProjectConfirmationReply({
