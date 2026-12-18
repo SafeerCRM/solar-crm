@@ -2585,6 +2585,11 @@ const collectionReport = useMemo(() => {
   };
 }, [mitras]);
 
+const [mitraPage, setMitraPage] =
+  useState(1);
+
+const MITRA_PAGE_SIZE = 50;
+
   const filteredMitras =
     useMemo(() => {
       const search =
@@ -2778,6 +2783,61 @@ mitraCollectionStatus,
   mitraDateFrom,
   mitraDateTo,
 ]);
+
+const mitraTotalPages = Math.max(
+  1,
+  Math.ceil(
+    filteredMitras.length / MITRA_PAGE_SIZE,
+  ),
+);
+
+const currentMitraPage = Math.min(
+  mitraPage,
+  mitraTotalPages,
+);
+
+const paginatedMitras = useMemo(() => {
+  const startIndex =
+    (currentMitraPage - 1) * MITRA_PAGE_SIZE;
+
+  return filteredMitras.slice(
+    startIndex,
+    startIndex + MITRA_PAGE_SIZE,
+  );
+}, [
+  filteredMitras,
+  currentMitraPage,
+  MITRA_PAGE_SIZE,
+]);
+
+useEffect(() => {
+  setMitraPage(1);
+}, [
+  mitraSearch,
+  mitraExactId,
+  mitraIdFrom,
+  mitraIdTo,
+  mitraStatus,
+  mitraInterestStatus,
+  mitraApprovalStatus,
+  mitraStandeePrintingStatus,
+  mitraPosterPrintingStatus,
+  mitraCollectionStatus,
+  mitraShopStatus,
+  mitraPosterVerificationStatus,
+  mitraPosterOverdueOnly,
+  mitraCreatedBy,
+  mitraDateFilterType,
+  mitraSelectedMonth,
+  mitraDateFrom,
+  mitraDateTo,
+]);
+
+useEffect(() => {
+  setMitraPage((previousPage) =>
+    Math.min(previousPage, mitraTotalPages),
+  );
+}, [mitraTotalPages]);
 
     const mitraCreators =
   useMemo(() => {
@@ -7244,8 +7304,88 @@ setMitraCollectionStatus('');
   </div>
 </div>
 
-<div className="mt-5 grid gap-4 xl:grid-cols-2">
-  {filteredMitras.map(
+{filteredMitras.length > 0 && (
+  <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2">
+    <p className="text-xs font-medium text-gray-600">
+      Showing{' '}
+      <span className="font-bold text-gray-900">
+        {(
+          (currentMitraPage - 1) *
+            MITRA_PAGE_SIZE +
+          1
+        ).toLocaleString('en-IN')}
+        {' – '}
+        {Math.min(
+          currentMitraPage * MITRA_PAGE_SIZE,
+          filteredMitras.length,
+        ).toLocaleString('en-IN')}
+      </span>
+      {' of '}
+      <span className="font-bold text-gray-900">
+        {filteredMitras.length.toLocaleString('en-IN')}
+      </span>
+      {' Solar Mitras'}
+    </p>
+
+    <div className="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        disabled={currentMitraPage === 1}
+        onClick={() => setMitraPage(1)}
+        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        First
+      </button>
+
+      <button
+        type="button"
+        disabled={currentMitraPage === 1}
+        onClick={() =>
+          setMitraPage(currentMitraPage - 1)
+        }
+        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        ‹ Previous
+      </button>
+
+      <span className="px-2 text-xs font-bold text-gray-700">
+        {currentMitraPage} / {mitraTotalPages}
+      </span>
+
+      <button
+        type="button"
+        disabled={
+          currentMitraPage >= mitraTotalPages
+        }
+        onClick={() =>
+          setMitraPage(currentMitraPage + 1)
+        }
+        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        Next ›
+      </button>
+
+      <button
+        type="button"
+        disabled={
+          currentMitraPage >= mitraTotalPages
+        }
+        onClick={() =>
+          setMitraPage(mitraTotalPages)
+        }
+        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        Last
+      </button>
+    </div>
+  </div>
+)}
+
+<div
+  id="mitra-card-list"
+  className="mt-5 grid scroll-mt-4 gap-4 xl:grid-cols-2"
+>
+  {paginatedMitras.map(
     (item) => (
       <div
         key={item.id}
@@ -8242,6 +8382,50 @@ setMitraCollectionStatus('');
                 No Solar Mitras found.
               </div>
             )}
+
+            {mitraTotalPages > 1 && (
+  <div className="col-span-full flex flex-wrap items-center justify-center gap-3 rounded-xl border border-gray-200 bg-gray-50 px-4 py-3">
+    <button
+      type="button"
+      disabled={currentMitraPage === 1}
+      onClick={() => {
+        setMitraPage(currentMitraPage - 1);
+
+        document
+          .getElementById('mitra-card-list')
+          ?.scrollIntoView({
+            behavior: 'instant',
+            block: 'start',
+          });
+      }}
+      className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-xs font-bold text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40"
+    >
+      ‹ Previous
+    </button>
+
+    <span className="text-xs font-bold text-gray-700">
+      Page {currentMitraPage} of {mitraTotalPages}
+    </span>
+
+    <button
+      type="button"
+      disabled={currentMitraPage >= mitraTotalPages}
+      onClick={() => {
+        setMitraPage(currentMitraPage + 1);
+
+        document
+          .getElementById('mitra-card-list')
+          ?.scrollIntoView({
+            behavior: 'instant',
+            block: 'start',
+          });
+      }}
+      className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-xs font-bold text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40"
+    >
+      Next ›
+    </button>
+  </div>
+)}
           </div>
         </div>
       )}
