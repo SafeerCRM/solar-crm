@@ -10,6 +10,10 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { getAuthHeaders } from '@/lib/authHeaders';
 import { Capacitor } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
+import MeetingLocationSelect, {
+  meetingLocationKey,
+} from './MeetingLocationSelect';
+import useMeetingSchedulingLocations from './useMeetingSchedulingLocations';
 
 type User = {
   id: number;
@@ -23,6 +27,11 @@ export default function MeetingForm() {
   const searchParams = useSearchParams();
 
   const [users, setUsers] = useState<User[]>([]);
+
+  const [meetingLocation, setMeetingLocation] = useState('');
+
+  const schedulingLocations =
+    useMeetingSchedulingLocations();
 
   const [form, setForm] = useState({
     leadId: '',
@@ -285,6 +294,20 @@ const [solarMiterBankProof, setSolarMiterBankProof] = useState<File | null>(null
   }
 };
 
+const isCompanyScheduling =
+  form.meetingCategory === 'COMPANY_MEETING' &&
+  form.status === 'SCHEDULED';
+
+const automaticGeographicalAssignment =
+  isCompanyScheduling &&
+  schedulingLocations.configuration?.required === true;
+
+const selectedMeetingLocation =
+  schedulingLocations.configuration?.locations.find(
+    (location) =>
+      meetingLocationKey(location) === meetingLocation,
+  );
+
 const scheduledAtValue = form.scheduledAt
   ? dayjs(form.scheduledAt)
   : null;
@@ -337,6 +360,33 @@ const updateScheduledTimePart = (newTime: Dayjs | null) => {
       setError('');
       setSuccess('');
 
+      if (isCompanyScheduling) {
+        if (
+          schedulingLocations.loading ||
+          schedulingLocations.error ||
+          !schedulingLocations.configuration
+        ) {
+          throw new Error(
+            'Meeting location settings are unavailable. Please retry.',
+          );
+        }
+
+        if (
+          automaticGeographicalAssignment &&
+          !selectedMeetingLocation
+        ) {
+          throw new Error(
+            'Please select the meeting service location',
+          );
+        }
+
+        if (meetingLocation && !selectedMeetingLocation) {
+          throw new Error(
+            'Selected service location is no longer available',
+          );
+        }
+      }
+
       if (!form.notes?.trim()) {
   setError('Please enter meeting notes');
   setLoading(false);
@@ -353,13 +403,7 @@ if (!hasMeetingAddress) {
   return;
 }
 
-            const tokenCheck =
-        localStorage.getItem('token') ||
-        localStorage.getItem('access_token') ||
-        sessionStorage.getItem('token') ||
-        sessionStorage.getItem('access_token');
 
-      console.log('Token before meeting submit:', tokenCheck);
 
       let solarMiterAadharFrontUrl: string | undefined;
 let solarMiterAadharBackUrl: string | undefined;
@@ -386,8 +430,22 @@ if (form.meetingCategory === 'SOLARMITER') {
         mobile: form.mobile,
         address: form.address || undefined,
         scheduledAt: new Date(form.scheduledAt).toISOString(),
-        assignedTo: form.assignedTo ? Number(form.assignedTo) : undefined,
-        assignedToName: selectedAssignedUser
+        locationServiceId:
+          isCompanyScheduling
+            ? selectedMeetingLocation?.serviceLocationId
+            : undefined,
+
+        locationPlaceId:
+          isCompanyScheduling
+            ? selectedMeetingLocation?.placeId ?? undefined
+            : undefined,
+
+        assignedTo:
+          !automaticGeographicalAssignment && form.assignedTo
+            ? Number(form.assignedTo)
+            : undefined,
+        assignedToName:
+          !automaticGeographicalAssignment && selectedAssignedUser
           ? `${selectedAssignedUser.name} (${selectedAssignedUser.id})`
           : undefined,
                 meetingType: form.meetingType,
@@ -561,7 +619,36 @@ solarMiterBankProofUrl,
   </LocalizationProvider>
 </div>
 
-        <div>
+
+{isCompanyScheduling && (
+  <div className="md:col-span-2">
+    <MeetingLocationSelect
+      configuration={schedulingLocations.configuration}
+      value={meetingLocation}
+      onChange={setMeetingLocation}
+      loading={schedulingLocations.loading}
+      error={schedulingLocations.error}
+      disabled={loading}
+      onRetry={() => {
+        void schedulingLocations.reload();
+      }}
+    />
+  </div>
+)}
+
+{automaticGeographicalAssignment ? (
+  <div className="md:col-span-2 rounded-xl border border-blue-200 bg-blue-50 p-4">
+    <p className="text-sm font-semibold text-blue-900">
+      Meeting Manager — Automatic Assignment
+    </p>
+    <p className="mt-1 text-xs text-blue-800">
+      CRM will assign the first eligible Meeting Manager
+      according to the configured geographical priority.
+      Manual manager selection is not required.
+    </p>
+  </div>
+) : (
+<div>
           <label className="mb-1 block text-sm font-medium">Assign To</label>
           <select
             name="assignedTo"
@@ -577,6 +664,8 @@ solarMiterBankProofUrl,
             ))}
           </select>
         </div>
+)}
+
 
         <div>
           <label className="mb-1 block text-sm font-medium">Meeting Type</label>

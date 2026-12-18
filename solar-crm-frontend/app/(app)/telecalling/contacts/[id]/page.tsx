@@ -10,6 +10,10 @@ import axios from 'axios';
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { getAuthHeaders } from '@/lib/authHeaders';
+import MeetingLocationSelect, {
+  meetingLocationKey,
+} from '@/app/components/meeting/MeetingLocationSelect';
+import useMeetingSchedulingLocations from '@/app/components/meeting/useMeetingSchedulingLocations';
 
 type Contact = {
   id: number;
@@ -41,6 +45,10 @@ type WorkHistoryItem = {
 type WorkHistoryResponse = {
   contact: Contact;
   timeline: WorkHistoryItem[];
+  meetingConversion?: {
+    hasExistingMeeting: boolean;
+    isBlocked: boolean;
+  };
 };
 
 type User = {
@@ -72,6 +80,27 @@ export default function TelecallingContactDetailPage() {
  const [meetingManagers, setMeetingManagers] = useState<User[]>([]);
  const [selectedAssistantId, setSelectedAssistantId] = useState('');
  const [selectedMeetingManagerId, setSelectedMeetingManagerId] = useState('');
+
+  const [meetingLocation, setMeetingLocation] = useState('');
+
+  const schedulingLocations =
+    useMeetingSchedulingLocations();
+
+  const existingMeeting =
+    data?.meetingConversion?.hasExistingMeeting === true;
+
+  const meetingConversionBlocked =
+    data?.meetingConversion?.isBlocked === true;
+
+  const automaticGeographicalAssignment =
+    !existingMeeting &&
+    schedulingLocations.configuration?.required === true;
+
+  const selectedMeetingLocation =
+    schedulingLocations.configuration?.locations.find(
+      (location) =>
+        meetingLocationKey(location) === meetingLocation,
+    );
  const [leadManagers, setLeadManagers] = useState<User[]>([]);
 const [selectedLeadManagerId, setSelectedLeadManagerId] = useState('');
 const [leadRating, setLeadRating] = useState('');
@@ -141,6 +170,7 @@ const isTelecaller = roles.includes('TELECALLER');
 
   useEffect(() => {
     if (id) {
+      setMeetingLocation('');
       fetchHistory();
     }
   }, [id]);
@@ -898,7 +928,47 @@ if (!leadConvertNote.trim()) {
       Convert to Meeting
     </p>
 
-    <select
+
+{meetingConversionBlocked && (
+  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+    This customer already has a completed meeting or a
+    meeting converted to a project. Please open the
+    existing meeting.
+  </div>
+)}
+
+{existingMeeting && !meetingConversionBlocked && (
+  <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-800">
+    An existing meeting was found. Manual reassignment
+    remains available and its appointment will be preserved.
+  </div>
+)}
+
+{!existingMeeting && (
+  <MeetingLocationSelect
+    configuration={schedulingLocations.configuration}
+    value={meetingLocation}
+    onChange={setMeetingLocation}
+    loading={schedulingLocations.loading}
+    error={schedulingLocations.error}
+    onRetry={() => {
+      void schedulingLocations.reload();
+    }}
+  />
+)}
+
+{automaticGeographicalAssignment ? (
+  <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
+    <p className="text-sm font-semibold text-blue-900">
+      Meeting Manager — Automatic Assignment
+    </p>
+    <p className="mt-1 text-xs text-blue-800">
+      CRM will assign the first eligible Meeting Manager
+      according to the selected service location.
+    </p>
+  </div>
+) : (
+<select
       value={selectedMeetingManagerId}
       onChange={(e) => setSelectedMeetingManagerId(e.target.value)}
       className="w-full rounded border p-2"
@@ -910,6 +980,8 @@ if (!leadConvertNote.trim()) {
         </option>
       ))}
     </select>
+)}
+
 
         <div>
       <label
@@ -1041,7 +1113,55 @@ if (!leadConvertNote.trim()) {
       <div className="flex gap-3">
         <button
           onClick={async () => {
-            if (!selectedMeetingManagerId) {
+            if (meetingConversionBlocked) {
+  setMessage(
+    'This customer already has a completed or converted meeting.',
+  );
+  return;
+}
+
+if (!existingMeeting) {
+  if (
+    schedulingLocations.loading ||
+    schedulingLocations.error ||
+    !schedulingLocations.configuration
+  ) {
+    setMessage(
+      'Meeting location settings are unavailable. Please retry.',
+    );
+    return;
+  }
+
+  if (
+    automaticGeographicalAssignment &&
+    !data?.meetingConversion
+  ) {
+    setMessage(
+      'Meeting conversion status is unavailable. Please refresh the contact.',
+    );
+    return;
+  }
+
+  if (
+    automaticGeographicalAssignment &&
+    !selectedMeetingLocation
+  ) {
+    setMessage('Please select the meeting service location');
+    return;
+  }
+
+  if (meetingLocation && !selectedMeetingLocation) {
+    setMessage(
+      'Selected service location is no longer available',
+    );
+    return;
+  }
+}
+
+if (
+  !automaticGeographicalAssignment &&
+  !selectedMeetingManagerId
+) {
   setMessage('Please select meeting manager');
   return;
 }
@@ -1079,7 +1199,20 @@ if (meetingAppointmentDate && meetingAppointmentTime) {
                 const conversionResponse = await axios.post(
   `${backendUrl}/telecalling/contacts/${id}/convert-to-meeting`,
   {
-    meetingManagerId: Number(selectedMeetingManagerId),
+    meetingManagerId:
+      automaticGeographicalAssignment
+        ? undefined
+        : Number(selectedMeetingManagerId),
+
+    locationServiceId:
+      !existingMeeting
+        ? selectedMeetingLocation?.serviceLocationId
+        : undefined,
+
+    locationPlaceId:
+      !existingMeeting
+        ? selectedMeetingLocation?.placeId ?? undefined
+        : undefined,
     note: meetingConvertNote.trim(),
     meetingRating: meetingRating
       ? Number(meetingRating)
@@ -1102,6 +1235,7 @@ setMeetingConvertNote('');
 setMeetingRating('');
 setMeetingAppointmentDate('');
 setMeetingAppointmentTime('');
+setMeetingLocation('');
 
 fetchHistory();
           } catch (err: any) {
