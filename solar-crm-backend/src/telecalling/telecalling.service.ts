@@ -1906,6 +1906,53 @@ return contacts;
   }
 
   async getContactWorkHistory(id: number, user: any) {
+    const history = await this.getContactWorkHistoryDetails(
+      id,
+      user,
+    );
+
+    const normalizedPhone = this.normalizePhone(
+      history.contact.phone,
+    );
+
+    const existingMeeting = /^\d{10}$/.test(normalizedPhone)
+      ? await this.meetingRepository
+          .createQueryBuilder('meeting')
+          .where(
+            `RIGHT(
+              REGEXP_REPLACE(
+                COALESCE(meeting.mobile, ''),
+                '[^0-9]',
+                '',
+                'g'
+              ),
+              10
+            ) = :normalizedMobile`,
+            {
+              normalizedMobile: normalizedPhone,
+            },
+          )
+          .orderBy('meeting.updatedAt', 'DESC')
+          .addOrderBy('meeting.createdAt', 'DESC')
+          .addOrderBy('meeting.id', 'DESC')
+          .getOne()
+      : null;
+
+    return {
+      ...history,
+      meetingConversion: {
+        hasExistingMeeting: !!existingMeeting,
+        isBlocked: !!existingMeeting && (
+          !!existingMeeting.convertToProject ||
+          ['COMPLETED', 'CONVERTED_TO_PROJECT'].includes(
+            String(existingMeeting.status),
+          )
+        ),
+      },
+    };
+  }
+
+  private async getContactWorkHistoryDetails(id: number, user: any) {
     const contact = await this.getAccessibleContact(id, user);
 
     const [notesRaw, callHistoryRaw] = await Promise.all([
@@ -2981,27 +3028,7 @@ if (!cleanNote) {
   );
 }
 
-  if (!meetingManagerId || Number.isNaN(Number(meetingManagerId))) {
-    throw new BadRequestException('Meeting manager is required');
-  }
 
-  const meetingManager = await this.userRepository.findOne({
-    where: { id: meetingManagerId },
-  });
-
-  if (!meetingManager) {
-    throw new NotFoundException('Meeting manager not found');
-  }
-
-  const managerRoles: UserRole[] = Array.isArray(meetingManager.roles)
-    ? (meetingManager.roles as UserRole[])
-    : [];
-
-  if (!managerRoles.includes(UserRole.MEETING_MANAGER)) {
-    throw new BadRequestException(
-      'Selected user must have MEETING_MANAGER role',
-    );
-  }
 
   const normalizedPhone = this.normalizePhone(contact.phone);
 
@@ -3060,7 +3087,67 @@ const finalMeetingNotes = latestContext
   );
 }
 
-    let notificationMeetingId: number | null = null;
+
+const geographyRequired = !existingMeeting
+  ? await this.meetingGeographyService
+      .isGeographyRequired(manager)
+  : false;
+
+const geography = !existingMeeting
+  ? await this.meetingGeographyService
+      .resolveMeetingLocation(
+        {
+          locationServiceId,
+          locationPlaceId,
+        },
+        {
+          required: geographyRequired,
+          tx: manager,
+        },
+      )
+  : null;
+
+// New automatic assignments use the configured priority queue.
+// Existing meetings and disabled automation retain manual selection.
+const effectiveMeetingManagerId = geographyRequired
+  ? Number(geography?.eligibleManagerUserIds?.[0])
+  : Number(meetingManagerId);
+
+if (
+  !Number.isSafeInteger(effectiveMeetingManagerId) ||
+  effectiveMeetingManagerId <= 0
+) {
+  throw new BadRequestException(
+    geographyRequired
+      ? 'No eligible Meeting Manager is available for the selected location'
+      : 'Meeting manager is required',
+  );
+}
+
+const meetingManager = await manager
+  .getRepository(this.userRepository.target)
+  .findOne({
+    where: {
+      id: effectiveMeetingManagerId,
+    },
+  });
+
+if (!meetingManager) {
+  throw new NotFoundException('Meeting manager not found');
+}
+
+const managerRoles: UserRole[] = Array.isArray(meetingManager.roles)
+  ? (meetingManager.roles as UserRole[])
+  : [];
+
+if (!managerRoles.includes(UserRole.MEETING_MANAGER)) {
+  throw new BadRequestException(
+    'Selected user must have MEETING_MANAGER role',
+  );
+}
+
+let notificationMeetingId: number | null = null;
+
 
 let accountabilityHandled = false;
 
@@ -3223,22 +3310,7 @@ if (
     }
 
 
-    const geographyRequired =
-      await this.meetingGeographyService
-        .isGeographyRequired(manager);
 
-    const geography =
-      await this.meetingGeographyService
-        .resolveMeetingLocation(
-          {
-            locationServiceId,
-            locationPlaceId,
-          },
-          {
-            required: geographyRequired,
-            tx: manager,
-          },
-        );
 
 const savedMeeting = await meetingRepository.save({
 
