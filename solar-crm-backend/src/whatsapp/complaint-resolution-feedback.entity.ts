@@ -10,6 +10,7 @@ import {
 export enum ComplaintFeedbackType {
   STAFF = 'STAFF',
   CUSTOMER = 'CUSTOMER',
+  DEALER = 'DEALER',
 }
 
 export enum ComplaintFeedbackStatus {

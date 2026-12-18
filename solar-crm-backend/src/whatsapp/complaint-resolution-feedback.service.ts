@@ -3,7 +3,12 @@ import { CustomerComplaint } from '../customer-portal/customer-complaint.entity'
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository, IsNull, In, SelectQueryBuilder, ObjectLiteral } from 'typeorm';
-import { WhatsappMessage } from './whatsapp-message.entity';
+import {
+  WhatsappMessage,
+  WhatsappRecipientType,
+} from './whatsapp-message.entity';
+import { Dealer } from '../dealer/dealer.entity';
+import { DealerComplaint } from '../dealer/dealer-complaint.entity';
 import { User } from '../users/user.entity';
 
 import { WhatsappService } from './whatsapp.service';
@@ -65,6 +70,20 @@ export class ComplaintResolutionFeedbackService {
 
       recipientName = staff?.name || recipientName;
       recipientPhone = staff?.mobileNumber || null;
+    }
+
+    if (input.complaintType === ComplaintFeedbackType.DEALER) {
+      const dealer = input.recipientId
+        ? await manager.getRepository(Dealer).findOne({
+            where: {
+              id: input.recipientId,
+              isHidden: false,
+            },
+          })
+        : null;
+
+      recipientName = dealer?.dealerName || recipientName;
+      recipientPhone = dealer?.phone || null;
     }
 
     const previous = await repository.findOne({
@@ -300,6 +319,26 @@ export class ComplaintResolutionFeedbackService {
       if (complaint?.status !== 'RESOLVED') {
         return false;
       }
+    } else if (
+      feedback.complaintType === ComplaintFeedbackType.DEALER
+    ) {
+      const complaint = await db
+        .getRepository(DealerComplaint)
+        .findOne({
+          where: {
+            id: feedback.complaintId,
+          },
+          lock,
+        });
+
+      if (
+        !complaint ||
+        complaint.dealerId !== feedback.recipientId ||
+        !['RESOLVED', 'CLOSED'].includes(complaint.status)
+      ) {
+        return false;
+      }
+
     } else {
       const complaint = await db
         .getRepository(CustomerComplaint)
@@ -376,9 +415,7 @@ export class ComplaintResolutionFeedbackService {
       }
 
       const automationKey =
-        feedback.complaintType === ComplaintFeedbackType.STAFF
-          ? 'STAFF_COMPLAINT_RESOLUTION_FEEDBACK'
-          : 'CUSTOMER_COMPLAINT_RESOLUTION_FEEDBACK';
+        `${feedback.complaintType}_COMPLAINT_RESOLUTION_FEEDBACK`;
 
       const outbound = await this.feedbackRepository.manager
         .getRepository(WhatsappMessage)
@@ -612,11 +649,7 @@ export class ComplaintResolutionFeedbackService {
         phone,
         message,
         {
-          recipientType: (
-            feedback.complaintType === ComplaintFeedbackType.STAFF
-              ? 'STAFF'
-              : 'CUSTOMER'
-          ) as any,
+          recipientType: WhatsappRecipientType[feedback.complaintType],
           recipientName: feedback.recipientName ?? undefined,
           automationKey: 'COMPLAINT_FEEDBACK_REASON_REQUEST',
           referenceType: 'COMPLAINT_RESOLUTION_FEEDBACK',
@@ -720,9 +753,7 @@ export class ComplaintResolutionFeedbackService {
     }
 
     const automationKey =
-      feedback.complaintType === ComplaintFeedbackType.STAFF
-        ? 'STAFF_COMPLAINT_RESOLUTION_FEEDBACK'
-        : 'CUSTOMER_COMPLAINT_RESOLUTION_FEEDBACK';
+      `${feedback.complaintType}_COMPLAINT_RESOLUTION_FEEDBACK`;
 
     try {
       if (

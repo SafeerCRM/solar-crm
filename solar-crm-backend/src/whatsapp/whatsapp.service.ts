@@ -94,6 +94,21 @@ export class WhatsappService
   private readonly defaultAutomations: WhatsappAutomationDefinition[] = [
 
   {
+    automationKey: 'DEALER_COMPLAINT_RESOLUTION_FEEDBACK',
+    name: 'Dealer Complaint Resolution Feedback',
+    triggerType: WhatsappAutomationTriggerType.EVENT,
+    recipientType: WhatsappRecipientType.DEALER,
+    templateName: '_complaint_resolution_feedback_hi',
+    templateLanguage: 'hi',
+    triggerOffsetMinutes: null,
+    repeatAfterMinutes: null,
+    maxRepeatCount: null,
+    description:
+      'Request satisfaction feedback from dealers when their complaint is resolved, with an optional reason for dissatisfaction.',
+  },
+
+
+  {
     automationKey: 'STAFF_COMPLAINT_RESOLUTION_FEEDBACK',
     name: 'Staff Complaint Resolution Feedback',
     triggerType: WhatsappAutomationTriggerType.EVENT,
@@ -2116,6 +2131,7 @@ async executeAutomation(
     [
       'STAFF_COMPLAINT_RESOLUTION_FEEDBACK',
       'CUSTOMER_COMPLAINT_RESOLUTION_FEEDBACK',
+      'DEALER_COMPLAINT_RESOLUTION_FEEDBACK',
     ].includes(input.automationKey)
   ) {
     if (this.sendMode !== 'PRODUCTION') {

@@ -1,3 +1,4 @@
+import { WhatsappModule } from '../whatsapp/whatsapp.module';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
@@ -63,6 +64,7 @@ import {
 
 @Module({
   imports: [
+    WhatsappModule,
     TypeOrmModule.forFeature([
       Dealer,
       DealerComplaint,

@@ -2,6 +2,9 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
+import ComplaintResolutionFeedback, {
+  FEEDBACK_FILTER_OPTIONS,
+} from '@/components/ComplaintResolutionFeedback';
 import { uploadPreparedFile } from '@/app/utils/fileUpload';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs';
@@ -431,6 +434,7 @@ const [
 ] = useState('');
 const [complaintTotalPages, setComplaintTotalPages] = useState(1);
 const [complaintStatus, setComplaintStatus] = useState('');
+const [complaintFeedbackStatus, setComplaintFeedbackStatus] = useState('');
 
 const [notificationPage, setNotificationPage] = useState(1);
 const [notificationTotalPages, setNotificationTotalPages] = useState(1);
@@ -1064,6 +1068,10 @@ const fetchDealerComplaints = async () => {
 
         status:
           complaintStatus ||
+          undefined,
+
+        feedbackStatus:
+          complaintFeedbackStatus ||
           undefined,
 
         dealerId:
@@ -2541,6 +2549,7 @@ showHiddenDealerAnnouncements,
   showHiddenOrders,
   showHiddenMonthly,
   complaintPage,
+  complaintFeedbackStatus,
 complaintStatus,
 complaintDealerId,
 complaintCity,
@@ -3930,8 +3939,8 @@ const hideOrRestoreMonthlyRequirement = async (
 
 const updateDealerComplaintStatus = async (
   id: number,
-  status: string,
-  adminRemarks = '',
+  status?: string,
+  adminRemarks?: string,
 ) => {
   try {
     await axios.patch(
@@ -7210,15 +7219,33 @@ const updateAdminDeliveryTimePart = (newTime: Dayjs | null) => {
       </option>
     </select>
 
+    <select
+      aria-label="Resolution Feedback"
+      value={complaintFeedbackStatus}
+      onChange={(e) => {
+        setComplaintFeedbackStatus(e.target.value);
+        setComplaintPage(1);
+      }}
+      className="min-w-[180px] rounded-xl border p-3"
+    >
+      {FEEDBACK_FILTER_OPTIONS.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+
     {(complaintDealerId ||
       complaintCity ||
-      complaintStatus) && (
+      complaintStatus ||
+      complaintFeedbackStatus) && (
       <button
         type="button"
         onClick={() => {
           setComplaintDealerId('');
           setComplaintCity('');
           setComplaintStatus('');
+          setComplaintFeedbackStatus('');
           setComplaintPage(1);
         }}
         className="rounded-xl border px-4 py-3 font-medium text-gray-700 hover:bg-gray-50"
@@ -7269,7 +7296,6 @@ const updateAdminDeliveryTimePart = (newTime: Dayjs | null) => {
       updateDealerComplaintStatus(
         item.id,
         e.target.value,
-        item.adminRemarks || '',
       )
     }
     className="w-full min-h-[140px] rounded-xl border p-2 text-sm"
@@ -7283,18 +7309,22 @@ const updateAdminDeliveryTimePart = (newTime: Dayjs | null) => {
   <textarea
     placeholder="Staff response / remarks"
     defaultValue={item.adminRemarks || ''}
-    onBlur={(e) =>
-      updateDealerComplaintStatus(
-        item.id,
-        item.status || 'OPEN',
-        e.target.value,
-      )
-    }
+    onBlur={(e) => {
+      if (e.target.value !== (item.adminRemarks || '')) {
+        updateDealerComplaintStatus(
+          item.id,
+          undefined,
+          e.target.value,
+        );
+      }
+    }}
     className="rounded-xl border p-2 text-sm"
     rows={5}
   />
 </div>
             </div>
+
+            <ComplaintResolutionFeedback complaint={item} />
 
             {Array.isArray(item.photoUrls) && item.photoUrls.length > 0 && (
               <div className="mt-3 flex flex-wrap gap-2">

@@ -1,3 +1,5 @@
+import { ComplaintResolutionFeedbackService } from '../whatsapp/complaint-resolution-feedback.service';
+import { ComplaintFeedbackType } from '../whatsapp/complaint-resolution-feedback.entity';
 import {
   Injectable,
   NotFoundException,
@@ -112,6 +114,8 @@ import {
 @Injectable()
 export class DealerService {
   constructor(
+    private readonly complaintFeedbackService: ComplaintResolutionFeedbackService,
+
     @InjectRepository(Dealer)
     private readonly dealerRepository: Repository<Dealer>,
 
@@ -5974,6 +5978,12 @@ async getCustomerVisibleCompanyBankDetails() {
    * dealerName/dealerCity are selected from
    * the joined Dealer table, not Complaint.
    */
+  this.complaintFeedbackService.applyFeedbackFilter(
+    qb,
+    ComplaintFeedbackType.DEALER,
+    query?.feedbackStatus,
+  );
+
   const total =
     await qb.getCount();
 
@@ -6003,8 +6013,14 @@ async getCustomerVisibleCompanyBankDetails() {
       },
     );
 
+  const feedbackData =
+    await this.complaintFeedbackService.attachFeedbackHistory(
+      ComplaintFeedbackType.DEALER,
+      data,
+    );
+
   return {
-    data,
+    data: feedbackData,
     total,
     page,
     limit,
@@ -6016,25 +6032,67 @@ async getCustomerVisibleCompanyBankDetails() {
 }
 
   async updateInternalDealerComplaint(id: number, body: any, user: any) {
-    const complaint = await this.dealerComplaintRepository.findOne({
-      where: { id },
-    });
+    const { savedComplaint, feedbackId } =
+      await this.dealerComplaintRepository.manager.transaction(
+        async (manager) => {
+          const repository = manager.getRepository(DealerComplaint);
 
-    if (!complaint) {
-      throw new NotFoundException('Dealer complaint not found');
-    }
+          const complaint = await repository.findOne({
+            where: { id },
+            lock: { mode: 'pessimistic_write' },
+          });
 
-    complaint.status = body.status || complaint.status;
+          if (!complaint) {
+            throw new NotFoundException('Dealer complaint not found');
+          }
 
-if (body.adminRemarks !== undefined) {
-  complaint.adminRemarks = body.adminRemarks || '';
-  complaint.lastResponseBy = user?.id || null;
-  complaint.lastResponseByName = user?.name || user?.email || '';
-  complaint.lastResponseAt = new Date();
-}
+          const oldStatus = complaint.status;
 
-    const savedComplaint =
-      await this.dealerComplaintRepository.save(complaint);
+          complaint.status = body.status || complaint.status;
+
+          if (body.adminRemarks !== undefined) {
+            complaint.adminRemarks = body.adminRemarks || '';
+          }
+
+          if (
+            body.adminRemarks !== undefined ||
+            oldStatus !== complaint.status
+          ) {
+            complaint.lastResponseBy = user?.id || null;
+            complaint.lastResponseByName =
+              user?.name || user?.email || '';
+            complaint.lastResponseAt = new Date();
+          }
+
+          const savedComplaint = await repository.save(complaint);
+
+          let feedbackId: number | null = null;
+
+          if (
+            oldStatus !== 'RESOLVED' &&
+            savedComplaint.status === 'RESOLVED'
+          ) {
+            feedbackId =
+              await this.complaintFeedbackService.createResolutionFeedback(
+                manager,
+                {
+                  complaintType: ComplaintFeedbackType.DEALER,
+                  complaintId: savedComplaint.id,
+                  recipientId: savedComplaint.dealerId,
+                  resolvedBy: user?.id || user?.userId || user?.sub || null,
+                  resolvedByName: user?.name || user?.email || null,
+                  resolvedAt: new Date(),
+                },
+              );
+          }
+
+          return { savedComplaint, feedbackId };
+        },
+      );
+
+    await this.complaintFeedbackService.dispatchResolutionFeedback(
+      feedbackId,
+    );
 
     const dealer = await this.dealerRepository.findOne({
       where: { id: savedComplaint.dealerId },
