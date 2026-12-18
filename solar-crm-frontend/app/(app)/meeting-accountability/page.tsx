@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import SettingsTab from './components/SettingsTab';
 import CityPriorityTab from './components/CityPriorityTab';
+import GeographicalAssignmentTab from './components/GeographicalAssignmentTab';
 import OverviewTab from './components/OverviewTab';
 import AssignmentsTab from './components/AssignmentsTab';
 import UnresolvedTab from './components/UnresolvedTab';
@@ -18,6 +19,7 @@ type AccountabilityTab =
   | 'PENALTIES'
   | 'PERFORMANCE'
   | 'CITY_PRIORITY'
+  | 'GEOGRAPHICAL_ASSIGNMENT'
   | 'SETTINGS';
 
 const TABS: {
@@ -53,6 +55,10 @@ const TABS: {
   {
     key: 'CITY_PRIORITY',
     label: 'City Priority',
+  },
+  {
+    key: 'GEOGRAPHICAL_ASSIGNMENT',
+    label: 'Geographical Assignment',
   },
   {
     key: 'SETTINGS',
@@ -180,6 +186,8 @@ if (!canAccess) {
 
 ) : activeTab === 'SETTINGS' ? (
   <SettingsTab isOwner={isOwner} />
+) : activeTab === 'GEOGRAPHICAL_ASSIGNMENT' ? (
+  <GeographicalAssignmentTab isOwner={isOwner} />
 ) : activeTab === 'CITY_PRIORITY' ? (
   <CityPriorityTab isOwner={isOwner} />
 ) : (
