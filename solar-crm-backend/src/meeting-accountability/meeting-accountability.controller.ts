@@ -1,3 +1,5 @@
+import { MeetingGeographyService } from './meeting-geography.service';
+
 import {
   Body,
   Controller,
@@ -66,6 +68,8 @@ import { UserRole } from 'src/users/user.entity';
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class MeetingAccountabilityController {
   constructor(
+    private readonly geographyService: MeetingGeographyService,
+
   private readonly settingsService:
     MeetingAccountabilitySettingsService,
 
@@ -87,6 +91,35 @@ export class MeetingAccountabilityController {
   private readonly dashboardService:
   MeetingAccountabilityDashboardService,
 ) {}
+
+
+  @Get('geography/mappings')
+  @Roles(
+    'OWNER',
+    'MARKETING_HEAD',
+    'MEETING_ASSISTANT',
+  )
+  async getGeographicalMappings() {
+    return this.geographyService.getMappings();
+  }
+
+  @Put('geography/mappings')
+  @Roles('OWNER')
+  async saveGeographicalMapping(
+    @Body() body: Record<string, any>,
+    @Req() req: any,
+  ) {
+    return this.geographyService.saveMapping(
+      body,
+      req.user,
+    );
+  }
+
+  @Get('geography/scheduling-locations')
+  async getSchedulingLocations() {
+    return this.geographyService
+      .getSchedulingLocations();
+  }
 
   @Get('settings')
   @Roles(

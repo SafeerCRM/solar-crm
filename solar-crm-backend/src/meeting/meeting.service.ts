@@ -1,3 +1,5 @@
+import { MeetingGeographyService } from '../meeting-accountability/meeting-geography.service';
+
 import {
   MeetingVerification,
   MeetingVerificationStatus,
@@ -13,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
+  EntityManager,
   Repository,
   SelectQueryBuilder,
 } from 'typeorm';
@@ -232,6 +235,8 @@ if (meeting.meetingGroupId != null) {
   };
 }
   constructor(
+    private readonly meetingGeographyService: MeetingGeographyService,
+
    @InjectRepository(Meeting)
   private readonly meetingRepository: Repository<Meeting>,
 
@@ -508,8 +513,35 @@ private normalizeMeetingMobile(value: any): string {
     : digits;
 }
 
-private async assertNoDuplicateMeetingMobile(
+private assertNoGeographicalOverride(
+    payload: any,
+  ): void {
+
+    const protectedFields = [
+      'locationServiceId',
+      'locationPlaceId',
+      'locationCityKey',
+    ];
+
+    const attemptedOverride =
+      protectedFields.some(
+        (field) =>
+          Object.prototype.hasOwnProperty.call(
+            payload || {},
+            field,
+          ),
+      );
+
+    if (attemptedOverride) {
+      throw new BadRequestException(
+        'Confirmed meeting location cannot be changed through ordinary meeting updates.',
+      );
+    }
+  }
+
+  private async assertNoDuplicateMeetingMobile(
   mobile: any,
+  tx?: EntityManager,
 ): Promise<void> {
   const normalizedMobile =
     this.normalizeMeetingMobile(mobile);
@@ -518,8 +550,21 @@ private async assertNoDuplicateMeetingMobile(
     return;
   }
 
+  if (tx) {
+    await tx.query(
+      `SELECT pg_advisory_xact_lock(
+        hashtext($1::text)::bigint
+      )`,
+      [`telecalling-meeting:${normalizedMobile}`],
+    );
+  }
+
   const existingMeeting =
-    await this.meetingRepository
+    await (
+      tx
+        ? tx.getRepository(Meeting)
+        : this.meetingRepository
+    )
       .createQueryBuilder('meeting')
       .where(
         `
@@ -750,87 +795,6 @@ if (this.isBroadMeetingAccessRole(user)) {
     return meeting;
   }
 
-  private async applyAutomaticMeetingAssignment(
-  meeting: Meeting,
-  user: any,
-  assignmentSource: string,
-): Promise<{
-  handled: boolean;
-  meeting: Meeting;
-}> {
-  if (
-    meeting.meetingCategory !==
-      MeetingCategory.COMPANY_MEETING ||
-
-    meeting.status !==
-      MeetingStatus.SCHEDULED ||
-
-    !!meeting.solarStoreId ||
-
-    !!meeting.convertToProject
-  ) {
-    return {
-      handled: false,
-      meeting,
-    };
-  }
-
-  const result =
-    await this.meetingAssignmentService
-      .startAssignmentCycle(
-        meeting.id,
-
-        user,
-
-        {
-          assignmentSource,
-        },
-      );
-
-  if (!result.handled) {
-    return {
-      handled: false,
-      meeting,
-    };
-  }
-
-  const updatedMeeting =
-    await this.meetingRepository
-      .findOneOrFail({
-        where: {
-          id: meeting.id,
-        },
-      });
-
-  if (
-    'notificationRequired' in result &&
-    result.notificationRequired &&
-    'attempt' in result &&
-    result.attempt
-  ) {
-    try {
-      await this.meetingAssignmentNotificationService
-        .notifyAssignment(
-          result.attempt.id,
-        );
-    } catch (error: unknown) {
-      this.accountabilityLogger.error(
-        `Assignment ${result.attempt.id} notification failed: ${
-          error instanceof Error
-            ? error.message
-            : String(error)
-        }`,
-      );
-    }
-  }
-
-  return {
-    handled: true,
-
-    meeting: updatedMeeting,
-  };
-}
-
   private async recordSavedMeetingActivity(
   meeting: Meeting,
   activityType: string,
@@ -955,6 +919,17 @@ private getMeetingActivityType(
     const currentUserName = this.getCurrentUserName(user);
 
     const version = this.meetingRepository.create({
+
+  locationServiceId:
+    baseMeeting.locationServiceId ?? null,
+
+  locationPlaceId:
+    baseMeeting.locationPlaceId ?? null,
+
+  locationCityKey:
+    baseMeeting.locationCityKey ?? null,
+
+
   solarStoreId: baseMeeting.solarStoreId ?? null,
   solarStoreName: baseMeeting.solarStoreName ?? null,
 
@@ -1321,9 +1296,7 @@ if (this.isSolarStore(user)) {
   }
 }
 
-await this.assertNoDuplicateMeetingMobile(
-  (createMeetingDto as any).mobile,
-);
+
 
     const cleanNotes = String(createMeetingDto.notes || '').trim();
 
@@ -1419,8 +1392,77 @@ if (
   }
 }
 
+
+const effectiveMeetingCategory =
+  this.isSolarFranchise(user)
+    ? MeetingCategory.SOLARMITER
+    : createMeetingDto.meetingCategory ||
+      MeetingCategory.COMPANY_MEETING;
+
+const effectiveMeetingStatus =
+  createMeetingDto.status ||
+  MeetingStatus.SCHEDULED;
+
+const geographyEligible =
+  effectiveMeetingCategory ===
+    MeetingCategory.COMPANY_MEETING &&
+  effectiveMeetingStatus ===
+    MeetingStatus.SCHEDULED &&
+  !verifiedSolarStore &&
+  !inheritedSolarStoreId &&
+  !Boolean((createMeetingDto as any).convertToProject);
+
+const creationResult =
+  await this.meetingRepository.manager.transaction(
+    async (tx) => {
+
+      await this.meetingActivityEventService
+        .lockActivityConfiguration(tx);
+
+      await this.assertNoDuplicateMeetingMobile(
+        (createMeetingDto as any).mobile,
+        tx,
+      );
+
+      const meetingRepository =
+        tx.getRepository(Meeting);
+
+      const geographyRequired =
+  geographyEligible &&
+  await this.meetingGeographyService
+    .isGeographyRequired(tx);
+
+const geography =
+  geographyEligible
+    ? await this.meetingGeographyService
+        .resolveMeetingLocation(
+          {
+            locationServiceId:
+              createMeetingDto.locationServiceId,
+
+            locationPlaceId:
+              createMeetingDto.locationPlaceId,
+          },
+          {
+            required: geographyRequired,
+            tx,
+          },
+        )
+    : null;
+
 const meetingData: Partial<Meeting> = {
   ...(createMeetingDto as any),
+
+  locationServiceId:
+    geography?.locationServiceId ?? null,
+
+  locationPlaceId:
+    geography?.locationPlaceId ?? null,
+
+  locationCityKey:
+    geography?.locationCityKey ?? null,
+
+
 
   meetingRating,
 
@@ -1496,26 +1538,91 @@ solarMiterPhone: this.isSolarFranchise(user)
   : (createMeetingDto as any).solarMiterPhone,
     };
 
-    let meeting = this.meetingRepository.create(meetingData) as Meeting;
-    meeting = (await this.meetingRepository.save(meeting)) as Meeting;
+    let meeting = meetingRepository.create(meetingData) as Meeting;
+    meeting = (await meetingRepository.save(meeting)) as Meeting;
 
     if (!meeting.meetingGroupId) {
       meeting.meetingGroupId = meeting.id;
-      meeting = (await this.meetingRepository.save(meeting)) as Meeting;
+      meeting = (await meetingRepository.save(meeting)) as Meeting;
     }
 
-    await this.syncSolarMitraMeetingLink(meeting);
+    await this.syncSolarMitraMeetingLink(meeting, tx);
 
-    const automaticAssignment =
-  await this.applyAutomaticMeetingAssignment(
-    meeting,
+    let assignmentHandled = false;
+      let assignmentAttemptId: number | null = null;
 
-    user,
+      if (geographyEligible) {
 
-    'MEETING_CREATED',
+        const assignmentResult =
+          await this.meetingAssignmentService
+            .startAssignmentCycle(
+              meeting.id,
+              user,
+              {
+                assignmentSource: 'MEETING_CREATED',
+              },
+              tx,
+            );
+
+        if (
+          geographyRequired &&
+          !assignmentResult.handled
+        ) {
+          throw new BadRequestException(
+            'Automatic geographical assignment could not be completed. Please review the location and Meeting Manager configuration.',
+          );
+        }
+
+        if (assignmentResult.handled) {
+
+          assignmentHandled = true;
+
+          meeting =
+            await meetingRepository.findOneOrFail({
+              where: { id: meeting.id },
+            });
+
+          if (
+            'notificationRequired' in assignmentResult &&
+            assignmentResult.notificationRequired &&
+            'attempt' in assignmentResult &&
+            assignmentResult.attempt
+          ) {
+            assignmentAttemptId =
+              assignmentResult.attempt.id;
+          }
+        }
+      }
+
+      return {
+        meeting,
+        assignmentHandled,
+        assignmentAttemptId,
+      };
+    },
   );
 
-meeting = automaticAssignment.meeting;
+// Database transaction has committed successfully.
+
+const meeting = creationResult.meeting;
+
+if (creationResult.assignmentAttemptId !== null) {
+
+  try {
+    await this.meetingAssignmentNotificationService
+      .notifyAssignment(
+        creationResult.assignmentAttemptId,
+      );
+  } catch (error: unknown) {
+    this.accountabilityLogger.error(
+      `Assignment ${creationResult.assignmentAttemptId} notification failed: ${
+        error instanceof Error
+          ? error.message
+          : String(error)
+      }`,
+    );
+  }
+}
 
 // Notify the final assigned Meeting Manager
 // after successful meeting creation.
@@ -1534,7 +1641,7 @@ if (
    * Do not send the legacy WhatsApp message
    * when the new assignment engine handled it.
    */
-  if (!automaticAssignment.handled) {
+  if (!creationResult.assignmentHandled) {
     void this.whatsappService
       .sendMeetingManagerAssignment(
         meeting,
@@ -3312,6 +3419,8 @@ async bulkReassignMeetings(
 
 this.assertCanModifyMeeting(existingMeeting, user);
 
+this.assertNoGeographicalOverride(updateMeetingDto);
+
 const requestedMeetingRating =
   updateMeetingDto.meetingRating !== undefined
     ? this.normalizeMeetingRating(
@@ -3537,6 +3646,7 @@ return version;
 
   private async syncSolarMitraMeetingLink(
   meeting: Meeting,
+  tx?: EntityManager,
 ) {
   const leadId =
     Number(meeting?.leadId || 0);
@@ -3545,8 +3655,12 @@ return version;
     return;
   }
 
+  const referralRepository = tx
+    ? tx.getRepository(SolarMitraReferral)
+    : this.solarMitraReferralRepository;
+
   const referral =
-    await this.solarMitraReferralRepository.findOne({
+    await referralRepository.findOne({
       where: {
         linkedLeadId: leadId,
         isHidden: false,
@@ -3574,7 +3688,7 @@ return version;
         .MEETING_SCHEDULED;
   }
 
-  await this.solarMitraReferralRepository.save(
+  await referralRepository.save(
     referral,
   );
 }
@@ -3665,6 +3779,8 @@ proposedSystemKw?: number;
   const existingMeeting = await this.getAccessibleMeeting(id, user);
 
 this.assertCanModifyMeeting(existingMeeting, user);
+
+this.assertNoGeographicalOverride(actionData);
 
 const hasContext =
   !!String(actionData.notes || '').trim() ||

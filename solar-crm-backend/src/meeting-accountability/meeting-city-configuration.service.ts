@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 
 import { User } from '../users/user.entity';
 import { StaffMember } from '../staff/staff-member.entity';
@@ -103,8 +103,8 @@ export class MeetingCityConfigurationService {
     return cityKey;
   }
 
-  async getManagers() {
-    const users = await this.userRepository
+  async getManagers(tx?: EntityManager) {
+    const users = await (tx ? tx.getRepository(User) : this.userRepository)
       .createQueryBuilder('u')
       .where('u."isHidden" = false')
       .andWhere(
@@ -114,7 +114,7 @@ export class MeetingCityConfigurationService {
       .orderBy('u.name', 'ASC')
       .getMany();
 
-    const staff = await this.staffRepository
+    const staff = await (tx ? tx.getRepository(StaffMember) : this.staffRepository)
       .createQueryBuilder('s')
       .where('s."isActive" = true')
       .andWhere('s."isHidden" = false')
@@ -140,7 +140,7 @@ export class MeetingCityConfigurationService {
     }
 
     const priorities =
-      await this.priorityRepository.find({
+      await (tx ? tx.getRepository(MeetingCityPriority) : this.priorityRepository).find({
         where: { isActive: true },
         order: {
           cityKey: 'ASC',
@@ -149,7 +149,7 @@ export class MeetingCityConfigurationService {
       });
 
     const aliases =
-      await this.aliasRepository.find({
+      await (tx ? tx.getRepository(MeetingCityAlias) : this.aliasRepository).find({
         where: { isActive: true },
       });
 
@@ -243,11 +243,11 @@ export class MeetingCityConfigurationService {
     });
   }
 
-  async getConfiguration() {
-    const managers = await this.getManagers();
+  async getConfiguration(tx?: EntityManager) {
+    const managers = await this.getManagers(tx);
 
     const priorities =
-      await this.priorityRepository.find({
+      await (tx ? tx.getRepository(MeetingCityPriority) : this.priorityRepository).find({
         order: {
           cityKey: 'ASC',
           priority: 'ASC',
@@ -256,7 +256,7 @@ export class MeetingCityConfigurationService {
       });
 
     const aliases =
-      await this.aliasRepository.find({
+      await (tx ? tx.getRepository(MeetingCityAlias) : this.aliasRepository).find({
         order: {
           cityKey: 'ASC',
           aliasName: 'ASC',

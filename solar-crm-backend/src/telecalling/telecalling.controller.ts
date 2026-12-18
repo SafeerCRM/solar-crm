@@ -864,6 +864,8 @@ convertContactToMeeting(
   @Body('note') note: string,
   @Body('meetingRating') meetingRating: number | null,
   @Body('scheduledAt') scheduledAt: string | undefined,
+  @Body('locationServiceId') locationServiceId: unknown,
+  @Body('locationPlaceId') locationPlaceId: unknown,
   @CurrentUser() user: any,
 ) {
   return this.telecallingService.convertContactToMeeting(
@@ -873,6 +875,8 @@ convertContactToMeeting(
     note,
     meetingRating,
     scheduledAt,
+    locationServiceId,
+    locationPlaceId,
   );
 }
 

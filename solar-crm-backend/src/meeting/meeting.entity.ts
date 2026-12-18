@@ -35,6 +35,17 @@ export enum MeetingCategory {
 
 @Entity('meetings')
 export class Meeting {
+
+  @Column({ type: 'integer', nullable: true })
+  locationServiceId: number | null;
+
+  @Column({ type: 'integer', nullable: true })
+  locationPlaceId: number | null;
+
+  @Column({ type: 'varchar', length: 150, nullable: true })
+  locationCityKey: string | null;
+
+
   @PrimaryGeneratedColumn()
   id: number;
 

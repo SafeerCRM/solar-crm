@@ -11,6 +11,18 @@ import {
 import { MeetingCategory, MeetingStatus, MeetingType } from '../meeting.entity';
 
 export class CreateMeetingDto {
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  locationServiceId?: number | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  locationPlaceId?: number | null;
+
+
   @IsOptional()
   @IsNumber()
   leadId?: number;

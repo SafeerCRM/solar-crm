@@ -1,3 +1,5 @@
+import { MeetingGeographyService } from './meeting-geography.service';
+
 import {
   Module,
   forwardRef,
@@ -177,6 +179,7 @@ WhatsappMessage,
   ],
 
 providers: [
+    MeetingGeographyService,
   MeetingAccountabilitySettingsService,
   MeetingCityConfigurationService,
   MeetingCityResolutionService,
@@ -199,6 +202,7 @@ providers: [
 ],
 
 exports: [
+    MeetingGeographyService,
   MeetingAccountabilitySettingsService,
   MeetingCityConfigurationService,
   MeetingCityResolutionService,

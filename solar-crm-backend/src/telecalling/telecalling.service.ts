@@ -1,3 +1,5 @@
+import { MeetingGeographyService } from '../meeting-accountability/meeting-geography.service';
+
 import {
   BadRequestException,
   ForbiddenException,
@@ -83,6 +85,8 @@ type StorageAssignmentRequest = StorageAssignmentFilters & {
 @Injectable()
 export class TelecallingService {
   constructor(
+    private readonly meetingGeographyService: MeetingGeographyService,
+
     @InjectRepository(CallLog)
     private readonly callLogRepository: Repository<CallLog>,
     @InjectRepository(TelecallingContact)
@@ -2910,6 +2914,8 @@ await contactRepository.save(contact);
   note?: string,
   meetingRating?: number | null,
   scheduledAt?: string,
+  locationServiceId?: unknown,
+  locationPlaceId?: unknown,
 ) {
   let normalizedMeetingRating: number | undefined;
 
@@ -3216,7 +3222,36 @@ if (
       );
     }
 
-    const savedMeeting = await meetingRepository.save({
+
+    const geographyRequired =
+      await this.meetingGeographyService
+        .isGeographyRequired(manager);
+
+    const geography =
+      await this.meetingGeographyService
+        .resolveMeetingLocation(
+          {
+            locationServiceId,
+            locationPlaceId,
+          },
+          {
+            required: geographyRequired,
+            tx: manager,
+          },
+        );
+
+const savedMeeting = await meetingRepository.save({
+
+      locationServiceId:
+        geography?.locationServiceId ?? null,
+
+      locationPlaceId:
+        geography?.locationPlaceId ?? null,
+
+      locationCityKey:
+        geography?.locationCityKey ?? null,
+
+
      leadId: null,
 
       meetingRating:
@@ -3247,7 +3282,7 @@ if (
 
     notificationMeetingId = savedMeeting.id;
 
-if (trackingEnabled) {
+if (trackingEnabled || geographyRequired) {
   const assignmentResult =
     await this.meetingAssignmentService
       .startAssignmentCycle(
@@ -3262,6 +3297,15 @@ if (trackingEnabled) {
         },
         manager,
       );
+
+  if (
+    geographyRequired &&
+    !assignmentResult.handled
+  ) {
+    throw new BadRequestException(
+      'Automatic geographical assignment could not be completed. Please review the location and Meeting Manager configuration.',
+    );
+  }
 
   if (assignmentResult.handled) {
     accountabilityHandled = true;

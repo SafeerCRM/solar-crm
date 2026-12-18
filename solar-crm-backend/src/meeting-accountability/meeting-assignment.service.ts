@@ -1,3 +1,5 @@
+import { MeetingGeographyService } from './meeting-geography.service';
+
 import {
   Injectable,
   BadRequestException,
@@ -83,6 +85,8 @@ import {
 @Injectable()
 export class MeetingAssignmentService {
   constructor(
+    private readonly meetingGeographyService: MeetingGeographyService,
+
     @InjectRepository(Meeting)
     private readonly meetingRepository:
       Repository<Meeting>,
@@ -3219,13 +3223,13 @@ if (
         .getRepository(
           MeetingAccountabilitySettings,
         )
-        .findOneOrFail({
+        .findOne({
           where: { id: 1 },
         })
     : await this.settingsService.getSettings();
 
    if (
-  !initialSettings.isEnabled ||
+  !initialSettings?.isEnabled ||
 
   (
     !isManualAssignment &&
@@ -3249,7 +3253,7 @@ if (
           .getRepository(
             MeetingAccountabilitySettings,
           )
-          .findOneOrFail({
+          .findOne({
             where: { id: 1 },
             lock: {
               mode: 'pessimistic_read',
@@ -3257,7 +3261,7 @@ if (
           });
 
         if (
-  !settings.isEnabled ||
+  !settings?.isEnabled ||
 
   (
     !isManualAssignment &&
@@ -3318,8 +3322,76 @@ if (
               })
           : null;
 
-       const resolution =
-  await this.cityResolutionService
+
+const hasStandardizedLocation =
+  meeting.locationServiceId !== null &&
+  meeting.locationServiceId !== undefined;
+
+const standardizedLocation =
+  hasStandardizedLocation
+    ? await this.meetingGeographyService
+        .resolveMeetingLocation(
+          {
+            locationServiceId:
+              meeting.locationServiceId,
+
+            locationPlaceId:
+              meeting.locationPlaceId,
+          },
+          {
+            required: true,
+
+            tx,
+
+            preferredManagerUserId:
+              isManualAssignment
+                ? Number(preferredManagerUserId)
+                : undefined,
+          },
+        )
+    : null;
+
+if (
+  standardizedLocation &&
+  standardizedLocation.locationCityKey !==
+    meeting.locationCityKey
+) {
+  throw new BadRequestException(
+    'Meeting location mapping has changed. Please review the geographical assignment before continuing.',
+  );
+}
+
+if (
+  standardizedLocation &&
+  options?.manualCity &&
+  this.cityConfigurationService.normalizeCity(
+    options.manualCity,
+  ) !== standardizedLocation.locationCityKey
+) {
+  throw new BadRequestException(
+    'Manual assignment city does not match the confirmed meeting location.',
+  );
+}
+
+const resolution = standardizedLocation
+  ? {
+      status: 'RESOLVED' as const,
+
+      cityKey:
+        standardizedLocation.locationCityKey,
+
+      source: 'STANDARDIZED_LOCATION',
+
+      matches: [],
+
+      candidateCities: [
+        standardizedLocation.locationCityKey,
+      ],
+
+      remarks:
+        'Resolved from confirmed geographical location',
+    }
+  : await this.cityResolutionService
     .resolveCity({
       address: meeting.address,
       gpsAddress: meeting.gpsAddress,
@@ -3364,7 +3436,7 @@ if (
 
         const configuration =
           await this.cityConfigurationService
-            .getConfiguration();
+            .getConfiguration(tx);
 
         const managerMap = new Map(
           configuration.managers.map(
