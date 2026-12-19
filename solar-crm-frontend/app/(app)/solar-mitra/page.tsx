@@ -37,6 +37,7 @@ import NetworkManagement from './components/NetworkManagement';
 import IncentiveSettlementModal from './components/IncentiveSettlementModal';
 import GpsShopCamera from './components/GpsShopCamera';
 import RecordedGpsLocation from './components/RecordedGpsLocation';
+import UserActionPermissions from './components/UserActionPermissions';
 
 import type {
   ShopPhotoLocation,
@@ -1019,7 +1020,84 @@ const [
 
   const userRoles = currentUser?.roles || [];
 
-  const isSolarMitraOnly =
+const [allowedMitraActions, setAllowedMitraActions] =
+  useState<string[] | null>(null);
+
+useEffect(() => {
+  setAllowedMitraActions(null);
+
+  if (!currentUser?.id) return;
+
+  let active = true;
+
+  const loadActionPermissions = async () => {
+    try {
+      const res = await axios.get(
+        `${API_BASE_URL}/solar-mitra/permissions/me`,
+        {
+          headers: getAuthHeaders(),
+        },
+      );
+
+      if (active) {
+        setAllowedMitraActions(
+          Array.isArray(res.data?.allowedActions)
+            ? res.data.allowedActions
+            : [],
+        );
+      }
+    } catch (error) {
+      console.error(
+        'Unable to load Solar Mitra action permissions',
+        error,
+      );
+
+      if (active) {
+        setAllowedMitraActions([]);
+      }
+    }
+  };
+
+  void loadActionPermissions();
+
+  window.addEventListener(
+    'focus',
+    loadActionPermissions,
+  );
+
+  return () => {
+    active = false;
+
+    window.removeEventListener(
+      'focus',
+      loadActionPermissions,
+    );
+  };
+}, [currentUser?.id]);
+
+const canPerformMitraAction = (
+  action: string,
+): boolean => {
+  return (
+    userRoles.includes('OWNER') ||
+    allowedMitraActions?.includes(action) === true
+  );
+};
+
+
+
+
+useEffect(() => {
+  if (
+    editingMitra &&
+    allowedMitraActions !== null &&
+    !canPerformMitraAction('EDIT_DETAILS')
+  ) {
+    setShowGpsShopCamera(false);
+  }
+}, [allowedMitraActions, editingMitra, currentUser?.id]);
+
+const isSolarMitraOnly =
   userRoles.includes('SOLAR_MITRA') &&
   userRoles.every((role) => role === 'SOLAR_MITRA');
 
@@ -1027,7 +1105,8 @@ const isOwner =
   userRoles.includes('OWNER');
 
   const canUpdateCollectionStatus =
-  isOwner || userRoles.includes('FRANCHISE_HEAD');
+  (isOwner || userRoles.includes('FRANCHISE_HEAD')) &&
+  canPerformMitraAction('UPDATE_COLLECTION');
 
 const isAccountManager =
   userRoles.includes('ACCOUNT_MANAGER');
@@ -1040,7 +1119,8 @@ const isFranchiseHead =
   userRoles.includes('MARKETING_HEAD');
 
 const canAssignFranchiseManager =
-  isOwner || isFranchiseHead;
+  (isOwner || isFranchiseHead) &&
+  canPerformMitraAction('ASSIGN_MANAGER');
 
   const canFilterByCreator =
   isOwner || isFranchiseHead;
@@ -4355,9 +4435,13 @@ const openNewMeetingModal =
     event.preventDefault();
 
     if (
-  !mitraForm.name.trim() ||
-  !mitraForm.businessName.trim() ||
-  !mitraForm.primaryPhone.trim()
+  (!editingMitra ||
+    canPerformMitraAction('EDIT_DETAILS')) &&
+  (
+    !mitraForm.name.trim() ||
+    !mitraForm.businessName.trim() ||
+    !mitraForm.primaryPhone.trim()
+  )
 ) {
   alert(
     'Name, Business / Shop Name, and primary phone are required',
@@ -4444,6 +4528,56 @@ if (
       delete (payload as Partial<typeof payload>).payoutAmountOverride;
       delete (payload as Partial<typeof payload>).requiredPaymentPercentageOverride;
       delete (payload as Partial<typeof payload>).franchiseManagerId;
+    }
+
+
+    if (editingMitra && !isOwner) {
+      const actionFields: Record<string, string[]> = {
+        EDIT_DETAILS: [
+          'name',
+          'businessName',
+          'primaryPhone',
+          'secondaryPhone',
+          'address',
+          'area',
+          'city',
+          'state',
+          'shopPhotoUrl',
+          'gpsLatitude',
+          'gpsLongitude',
+          'gpsAddress',
+        ],
+        UPDATE_STATUS: ['status'],
+        UPDATE_SHOP_STATUS: ['shopStatus'],
+        UPDATE_LOGIN: [
+          'email',
+          'password',
+          'portalPassword',
+        ],
+        ASSIGN_MANAGER: [
+          'franchiseManagerId',
+          'franchiseManagerName',
+        ],
+        UPDATE_PAYOUT_OVERRIDE: [
+          'payoutAmountOverride',
+          'requiredPaymentPercentageOverride',
+        ],
+        UPLOAD_POSTER_PHOTO: [
+          'qrPosterInstallationPhotoUrl',
+          'qrPosterInstallationPhotoUrl2',
+        ],
+      };
+
+      const editablePayload =
+        payload as Record<string, unknown>;
+
+      for (const [action, fields] of Object.entries(actionFields)) {
+        if (!canPerformMitraAction(action)) {
+          for (const field of fields) {
+            delete editablePayload[field];
+          }
+        }
+      }
     }
 
     try {
@@ -6617,7 +6751,7 @@ setMitraCollectionStatus('');
   Clear Filters
 </button>
 
-{canUpdateCollectionStatus && (
+{(isOwner || userRoles.includes('FRANCHISE_HEAD')) && (
   <button
     type="button"
     onClick={() => setShowCollectionReport(true)}
@@ -7106,6 +7240,7 @@ setMitraCollectionStatus('');
       <button
         type="button"
         disabled={
+          !canPerformMitraAction('UPDATE_PRINTING') ||
           selectedStandeeMitraIds.length === 0 ||
           updatingBulkPrinting
         }
@@ -7125,6 +7260,7 @@ setMitraCollectionStatus('');
       <button
         type="button"
         disabled={
+          !canPerformMitraAction('UPDATE_PRINTING') ||
           selectedStandeeMitraIds.length === 0 ||
           updatingBulkPrinting
         }
@@ -7255,6 +7391,7 @@ setMitraCollectionStatus('');
       <button
         type="button"
         disabled={
+          !canPerformMitraAction('UPDATE_PRINTING') ||
           selectedPosterQrMitraIds.length === 0 ||
           updatingBulkPrinting
         }
@@ -7274,6 +7411,7 @@ setMitraCollectionStatus('');
       <button
         type="button"
         disabled={
+          !canPerformMitraAction('UPDATE_PRINTING') ||
           selectedPosterQrMitraIds.length === 0 ||
           updatingBulkPrinting
         }
@@ -7645,7 +7783,7 @@ setMitraCollectionStatus('');
       />
     </div>
 
-    {isOwner || isFranchiseHead ? (
+    {(isOwner || isFranchiseHead) && canPerformMitraAction('UPDATE_SHOP_STATUS') ? (
       <select
         value={item.shopStatus || 'NOT_SET'}
         disabled={updatingMitraStatusId !== null}
@@ -7690,6 +7828,7 @@ setMitraCollectionStatus('');
       value={item.interestStatus || 'PENDING'}
             disabled={
         (!isOwner && !isFranchiseHead) ||
+        !canPerformMitraAction('UPDATE_INTEREST') ||
         updatingMitraStatusId !== null
       }
       onChange={(event) =>
@@ -7748,6 +7887,7 @@ setMitraCollectionStatus('');
       </div>
 
       {(isOwner || isFranchiseHead) &&
+        canPerformMitraAction('UPDATE_APPROVAL') &&
         (item.approvalStatus || 'PENDING') === 'PENDING' && (
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button
@@ -7836,7 +7976,7 @@ setMitraCollectionStatus('');
       />
     </div>
 
-    {isOwner || isFranchiseHead ? (
+    {(isOwner || isFranchiseHead) && canPerformMitraAction('UPDATE_PRINTING') ? (
       <select
         value={item.standeePrintingStatus || 'UNPRINTED'}
         disabled={
@@ -7874,7 +8014,7 @@ setMitraCollectionStatus('');
       />
     </div>
 
-    {isOwner || isFranchiseHead ? (
+    {(isOwner || isFranchiseHead) && canPerformMitraAction('UPDATE_PRINTING') ? (
       <select
         value={item.posterPrintingStatus || 'UNPRINTED'}
         disabled={
@@ -8430,7 +8570,8 @@ setMitraCollectionStatus('');
         </div>
       )}
 
-      {showCollectionReport && canUpdateCollectionStatus && (
+      {showCollectionReport &&
+      (isOwner || userRoles.includes('FRANCHISE_HEAD')) && (
   <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-3 sm:p-6">
 
     <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
@@ -10609,6 +10750,7 @@ setShowReferralMitraOptions(false);
 
       {activeTab === 'SETTINGS' && (
         <div className="mx-auto max-w-3xl rounded-2xl bg-white p-5 shadow-sm">
+          {isOwner && <UserActionPermissions />}
           <div>
             <h2 className="text-xl font-black text-gray-900">
               Solar Mitra Payout Settings
@@ -11130,6 +11272,7 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
 )}
 
 {(isOwner || isFranchiseHead) &&
+  canPerformMitraAction('VERIFY_POSTER') &&
   (viewingPosterMitra.qrPosterInstallationPhotoUrl ||
     viewingPosterMitra.qrPosterInstallationPhotoUrl2) &&
   viewingPosterMitra.posterVerificationStatus !== 'ATTACHED' && (
@@ -11258,7 +11401,8 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
                 </h3>
 
                 <div className="grid gap-4 md:grid-cols-2">
-                  <FormField
+                  <fieldset disabled={!!editingMitra && !canPerformMitraAction('EDIT_DETAILS')} className="min-w-0 disabled:opacity-60">
+<FormField
   label="Name *"
   value={mitraForm.name}
   onChange={(value) =>
@@ -11270,8 +11414,10 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
     )
   }
 />
+</fieldset>
 
-                  <FormField
+                  <fieldset disabled={!!editingMitra && !canPerformMitraAction('EDIT_DETAILS')} className="min-w-0 disabled:opacity-60">
+<FormField
   label="Business / Shop Name *"
   value={
     mitraForm.businessName
@@ -11286,6 +11432,7 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
     )
   }
 />
+</fieldset>
 
 <label className="text-sm">
   <span className="mb-1 block font-medium">
@@ -11294,6 +11441,10 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
 
   <select
     value={mitraForm.shopStatus || ''}
+    disabled={
+      !!editingMitra &&
+      !canPerformMitraAction('UPDATE_SHOP_STATUS')
+    }
     onChange={(event) =>
       setMitraForm((prev: any) => ({
         ...prev,
@@ -11334,7 +11485,8 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
     </div>
   </div>
 ) : (
-  <FormField
+  <fieldset disabled={!!editingMitra && !canPerformMitraAction('EDIT_DETAILS')} className="min-w-0 disabled:opacity-60">
+<FormField
     label="Primary Phone *"
     value={mitraForm.primaryPhone}
     onChange={(value) =>
@@ -11344,9 +11496,11 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
       }))
     }
   />
+</fieldset>
 )}
 
-                  <FormField
+                  <fieldset disabled={!!editingMitra && !canPerformMitraAction('EDIT_DETAILS')} className="min-w-0 disabled:opacity-60">
+<FormField
                     label="Secondary Phone"
                     value={
                       mitraForm.secondaryPhone
@@ -11361,8 +11515,11 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
                       )
                     }
                   />
+</fieldset>
 
-{(!isSolarMitraOnly && editingMitra) && (
+{(!isSolarMitraOnly &&
+      editingMitra &&
+      canPerformMitraAction('UPDATE_LOGIN')) && (
   <>
                   <FormField
                     label="Email"
@@ -11417,7 +11574,8 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
                 </h3>
 
                 <div className="grid gap-4 md:grid-cols-2">
-                  <FormField
+                  <fieldset disabled={!!editingMitra && !canPerformMitraAction('EDIT_DETAILS')} className="min-w-0 disabled:opacity-60">
+<FormField
                     label="Area"
                     value={mitraForm.area}
                     onChange={(value) =>
@@ -11429,8 +11587,10 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
                       )
                     }
                   />
+</fieldset>
 
-                  <FormField
+                  <fieldset disabled={!!editingMitra && !canPerformMitraAction('EDIT_DETAILS')} className="min-w-0 disabled:opacity-60">
+<FormField
                     label="City"
                     value={mitraForm.city}
                     onChange={(value) =>
@@ -11442,8 +11602,10 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
                       )
                     }
                   />
+</fieldset>
 
-                  <FormField
+                  <fieldset disabled={!!editingMitra && !canPerformMitraAction('EDIT_DETAILS')} className="min-w-0 disabled:opacity-60">
+<FormField
                     label="State"
                     value={mitraForm.state}
                     onChange={(value) =>
@@ -11455,6 +11617,7 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
                       )
                     }
                   />
+</fieldset>
 
 
 
@@ -11467,6 +11630,10 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
                       rows={3}
                       value={
                         mitraForm.address
+                      }
+                      disabled={
+                        !!editingMitra &&
+                        !canPerformMitraAction('EDIT_DETAILS')
                       }
                       onChange={(event) =>
                         setMitraForm(
@@ -11549,9 +11716,11 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
         <button
           type="button"
           disabled={
-            uploadingShopPhoto ||
-            showGpsShopCamera
-          }
+              uploadingShopPhoto ||
+              showGpsShopCamera ||
+              (!!editingMitra &&
+                !canPerformMitraAction('EDIT_DETAILS'))
+            }
           onClick={() =>
             setShowGpsShopCamera(true)
           }
@@ -11569,7 +11738,9 @@ viewingPosterMitra.qrPosterInstallationPhotoUrl2 ? (
             type="button"
             disabled={
               uploadingShopPhoto ||
-              showGpsShopCamera
+              showGpsShopCamera ||
+              (!!editingMitra &&
+                !canPerformMitraAction('EDIT_DETAILS'))
             }
             onClick={() => {
               if (
@@ -11608,7 +11779,9 @@ saved information.
     </div>
   </div>
 
-  {showGpsShopCamera && (
+  {showGpsShopCamera &&
+    (!editingMitra ||
+      canPerformMitraAction('EDIT_DETAILS')) && (
     <GpsShopCamera
       onCapture={uploadShopPhoto}
       onClose={() =>
@@ -11706,7 +11879,10 @@ saved information.
     type="file"
     accept="image/*"
     capture="environment"
-    disabled={uploadingPosterPhoto}
+    disabled={
+      uploadingPosterPhoto ||
+      !canPerformMitraAction('UPLOAD_POSTER_PHOTO')
+    }
     className="w-full rounded-xl border border-blue-300 bg-blue-50 p-3 text-sm"
     onChange={async (event) => {
       const file = event.target.files?.[0];
@@ -11726,7 +11902,10 @@ saved information.
         <input
           type="file"
           accept="image/jpeg,image/png,image/webp"
-          disabled={uploadingPosterPhoto}
+          disabled={
+      uploadingPosterPhoto ||
+      !canPerformMitraAction('UPLOAD_POSTER_PHOTO')
+    }
           className="hidden"
           onChange={async (event) => {
             const file = event.target.files?.[0];
@@ -11789,7 +11968,10 @@ saved information.
     type="file"
     accept="image/*"
     capture="environment"
-    disabled={uploadingPosterPhoto}
+    disabled={
+      uploadingPosterPhoto ||
+      !canPerformMitraAction('UPLOAD_POSTER_PHOTO')
+    }
     className="w-full rounded-xl border border-blue-300 bg-blue-50 p-3 text-sm"
     onChange={async (event) => {
       const file = event.target.files?.[0];
@@ -11809,7 +11991,10 @@ saved information.
       <input
         type="file"
         accept="image/jpeg,image/png,image/webp"
-        disabled={uploadingPosterPhoto}
+        disabled={
+      uploadingPosterPhoto ||
+      !canPerformMitraAction('UPLOAD_POSTER_PHOTO')
+    }
         className="hidden"
         onChange={async (event) => {
           const file = event.target.files?.[0];
@@ -11853,7 +12038,9 @@ saved information.
                 </h3>
 
                 <div className="grid gap-4 md:grid-cols-2">
-                  {canAssignFranchiseManager && (
+                  {(isOwner || isFranchiseHead) &&
+    (!editingMitra ||
+      canPerformMitraAction('ASSIGN_MANAGER')) && (
   <div className="relative">
                     <label className="mb-1 block text-sm font-bold text-gray-700">
                       Solar Mitra Manager
@@ -11963,6 +12150,10 @@ saved information.
                       value={
                         mitraForm.status
                       }
+                      disabled={
+                        !!editingMitra &&
+                        !canPerformMitraAction('UPDATE_STATUS')
+                      }
                       onChange={(
                         event,
                       ) =>
@@ -11992,7 +12183,8 @@ saved information.
                 </div>
               </div>
 
-           {(isOwner || isFranchiseHead) && (
+           {(isOwner || isFranchiseHead) &&
+  (!editingMitra || canPerformMitraAction('UPDATE_PAYOUT_OVERRIDE')) && (
   <div>
     <h3 className="mb-1 font-black text-gray-900">
       Payout Override
