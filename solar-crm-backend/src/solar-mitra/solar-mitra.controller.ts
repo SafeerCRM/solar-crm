@@ -24,6 +24,9 @@ import {
 import { AuthGuard } from '@nestjs/passport';
 
 import { SolarMitraService } from './solar-mitra.service';
+import { SolarMitraPermissionService } from './solar-mitra-permission.service';
+import { SolarMitraAction } from './solar-mitra-user-permission.entity';
+
 import { UserRole } from '../users/user.entity';
 import { SolarMitraReferralSourceType } from './solar-mitra-referral.entity';
 import { SolarMitraNetworkService } from './solar-mitra-network.service';
@@ -33,6 +36,8 @@ import { SolarMitraNetworkService } from './solar-mitra-network.service';
 export class SolarMitraController {
   constructor(
     private readonly service: SolarMitraService,
+    private readonly permissionService: SolarMitraPermissionService,
+
 
     private readonly solarMitraNetworkService: SolarMitraNetworkService,
   ) {}
@@ -493,6 +498,43 @@ async referralDetail(
 }
 
 
+
+  @Get('permissions/me')
+  async getMyActionPermissions(
+    @Req() req: any,
+  ) {
+    this.assertManagementAccess(req.user);
+
+    return this.permissionService.getEffectivePermissions(
+      req.user,
+    );
+  }
+
+  @Get('permissions/users')
+  async getConfigurablePermissionUsers(
+    @Req() req: any,
+  ) {
+    this.assertOwner(req.user);
+
+    return this.permissionService.getConfigurableUsers(
+      req.user,
+    );
+  }
+
+  @Patch('permissions/users/:userId')
+  async saveUserActionPermissions(
+    @Req() req: any,
+    @Param('userId', ParseIntPipe) userId: number,
+    @Body() body: any,
+  ) {
+    this.assertOwner(req.user);
+
+    return this.permissionService.saveUserPermissions(
+      userId,
+      body?.disabledActions,
+      req.user,
+    );
+  }
 
   @Get('settings')
   settings(@Req() req: any) {
@@ -1241,6 +1283,11 @@ async updatePosterVerification(
     );
   }
 
+  await this.permissionService.assertActionAllowed(
+    req.user,
+    SolarMitraAction.VERIFY_POSTER,
+  );
+
   return this.service.updateSolarMitraPosterVerification(
     id,
     body,
@@ -1272,6 +1319,11 @@ async updateBulkPrintingStatus(
     );
   }
 
+  await this.permissionService.assertActionAllowed(
+    req.user,
+    SolarMitraAction.UPDATE_PRINTING,
+  );
+
   return this.service.updateSolarMitraBulkPrintingStatus(
     body,
     req.user,
@@ -1298,6 +1350,11 @@ async getCollectionCollectorOptions(
     );
   }
 
+  await this.permissionService.assertActionAllowed(
+    req.user,
+    SolarMitraAction.UPDATE_COLLECTION,
+  );
+
   return this.service.getCollectionCollectorOptions();
 }
 
@@ -1322,6 +1379,11 @@ async updateCollectionStatus(
       'Only Owner or Solar Mitra Head can update collection status',
     );
   }
+
+  await this.permissionService.assertActionAllowed(
+    req.user,
+    SolarMitraAction.UPDATE_COLLECTION,
+  );
 
   return this.service.updateSolarMitraCollectionStatus(
     id,
@@ -1354,6 +1416,11 @@ async updatePrintingStatus(
     );
   }
 
+  await this.permissionService.assertActionAllowed(
+    req.user,
+    SolarMitraAction.UPDATE_PRINTING,
+  );
+
   return this.service.updateSolarMitraPrintingStatus(
     id,
     body,
@@ -1383,6 +1450,11 @@ async updateShopStatus(
       'Only Owner, Solar Mitra Head or Marketing Head can update Solar Mitra Shop Status',
     );
   }
+
+  await this.permissionService.assertActionAllowed(
+    req.user,
+    SolarMitraAction.UPDATE_SHOP_STATUS,
+  );
 
   return this.service.updateSolarMitraShopStatus(
     id,
@@ -1433,6 +1505,11 @@ async updateInterestStatus(
     }
   }
 
+  await this.permissionService.assertActionAllowed(
+    req.user,
+    SolarMitraAction.UPDATE_INTEREST,
+  );
+
   return this.service.updateSolarMitraInterestStatus(
     id,
     body,
@@ -1462,6 +1539,11 @@ async updateApprovalStatus(
       'Only Owner, Solar Mitra Head or Marketing Head can approve or reject Solar Mitras',
     );
   }
+
+  await this.permissionService.assertActionAllowed(
+    req.user,
+    SolarMitraAction.UPDATE_APPROVAL,
+  );
 
   return this.service.updateSolarMitraApprovalStatus(
     id,
@@ -1519,6 +1601,11 @@ if (
     'Photo slot must be 1 or 2',
   );
 }
+
+await this.permissionService.assertActionAllowed(
+  req.user,
+  SolarMitraAction.UPLOAD_POSTER_PHOTO,
+);
 
 const uploadResult =
   await this.service.uploadPosterInstallationPhoto(
@@ -1618,6 +1705,87 @@ if (
       throw new ForbiddenException(
         'You can only update Solar Mitras created by you',
       );
+    }
+  }
+
+  const permissions =
+    await this.permissionService.getEffectivePermissions(
+      req.user,
+    );
+
+  const allowedActions = new Set(
+    permissions.allowedActions,
+  );
+
+  const restrictedFieldGroups: {
+    action: SolarMitraAction;
+    fields: string[];
+  }[] = [
+    {
+      action: SolarMitraAction.EDIT_DETAILS,
+      fields: [
+        'name',
+        'businessName',
+        'primaryPhone',
+        'secondaryPhone',
+        'address',
+        'area',
+        'city',
+        'state',
+        'shopPhotoUrl',
+        'gpsLatitude',
+        'gpsLongitude',
+        'gpsAddress',
+      ],
+    },
+    {
+      action: SolarMitraAction.UPDATE_STATUS,
+      fields: ['status'],
+    },
+    {
+      action: SolarMitraAction.UPDATE_SHOP_STATUS,
+      fields: ['shopStatus'],
+    },
+    {
+      action: SolarMitraAction.UPLOAD_POSTER_PHOTO,
+      fields: [
+        'qrPosterInstallationPhotoUrl',
+        'qrPosterInstallationPhotoUrl2',
+      ],
+    },
+    {
+      action: SolarMitraAction.ASSIGN_MANAGER,
+      fields: [
+        'franchiseManagerId',
+        'franchiseManagerName',
+      ],
+    },
+    {
+      action: SolarMitraAction.UPDATE_PAYOUT_OVERRIDE,
+      fields: [
+        'payoutAmountOverride',
+        'requiredPaymentPercentageOverride',
+      ],
+    },
+    {
+      action: SolarMitraAction.UPDATE_LOGIN,
+      fields: [
+        'email',
+        'password',
+        'portalPassword',
+      ],
+    },
+  ];
+
+  if (!this.isOwner(req.user)) {
+    for (const group of restrictedFieldGroups) {
+      if (allowedActions.has(group.action)) {
+        continue;
+      }
+
+      for (const field of group.fields) {
+        delete body[field];
+      }
     }
   }
 

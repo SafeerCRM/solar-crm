@@ -3164,11 +3164,13 @@ if (body?.shopStatus !== undefined) {
           );
         }
 
-        linkedUser.name =
-          requestedName;
+        if (body?.name !== undefined) {
+          linkedUser.name = requestedName;
+        }
 
-        linkedUser.email =
-          requestedEmail;
+        if (body?.email !== undefined) {
+          linkedUser.email = requestedEmail;
+        }
 
         /*
          * Keep this account as a Solar Mitra.
@@ -3235,27 +3237,32 @@ if (body?.shopStatus !== undefined) {
           savedUser.id;
       }
 
-      transactionalMitra.name =
-  requestedName;
+      if (body?.name !== undefined) {
+        transactionalMitra.name = requestedName;
+      }
 
 if (body?.shopStatus !== undefined) {
   transactionalMitra.shopStatus =
     body.shopStatus as SolarMitraShopStatus;
 }
 
-transactionalMitra.primaryPhone =
-  requestedPrimaryPhone;
+if (body?.primaryPhone !== undefined) {
+        transactionalMitra.primaryPhone =
+          requestedPrimaryPhone;
+      }
 
-      (transactionalMitra as any)
-        .secondaryPhone =
-        requestedSecondaryPhone;
+      if (body?.secondaryPhone !== undefined) {
+        (transactionalMitra as any).secondaryPhone =
+          requestedSecondaryPhone;
+      }
 
       /*
        * Login email and profile email stay
        * synchronized.
        */
-      transactionalMitra.email =
-        requestedEmail;
+      if (body?.email !== undefined) {
+        transactionalMitra.email = requestedEmail;
+      }
 
       const nullableTextFields = [
         'businessName',
@@ -3325,9 +3332,11 @@ transactionalMitra.primaryPhone =
             : null;
       }
 
-      (transactionalMitra as any)
-        .requiredPaymentPercentageOverride =
-        requestedPaymentPercentage;
+      if (body?.requiredPaymentPercentageOverride !== undefined) {
+        (transactionalMitra as any)
+          .requiredPaymentPercentageOverride =
+          requestedPaymentPercentage;
+      }
 
       if (
         body?.franchiseManagerId !==

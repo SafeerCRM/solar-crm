@@ -35,6 +35,8 @@ import {
 
 import { SolarMitraNetworkModule } from './solar-mitra-network.module';
 import { WhatsappModule } from '../whatsapp/whatsapp.module';
+import { SolarMitraUserPermission } from './solar-mitra-user-permission.entity';
+import { SolarMitraPermissionService } from './solar-mitra-permission.service';
 
 
 @Module({
@@ -48,6 +50,7 @@ import { WhatsappModule } from '../whatsapp/whatsapp.module';
   SolarMitraMeeting,
 SolarMitraMeetingDocument,
   User,
+  SolarMitraUserPermission,
 ]),
     LeadsModule,
     SolarMitraNetworkModule,
@@ -59,7 +62,10 @@ SolarMitraMeetingDocument,
   SolarMitraPublicController,
   SolarMitraPortalController,
 ],
-  providers: [SolarMitraService],
+  providers: [
+  SolarMitraService,
+  SolarMitraPermissionService,
+],
   exports: [SolarMitraService],
 })
 export class SolarMitraModule {}
