@@ -1630,6 +1630,16 @@ assignContractorToProject(
   );
 }
 
+
+@Roles('OWNER', 'PROJECT_MANAGER')
+@Get(':id/contractor-whatsapp-confirmations')
+getProjectContractorWhatsappConfirmations(
+  @Param('id', ParseIntPipe) id: number,
+) {
+  return this.projectService
+    .getProjectContractorWhatsappConfirmations(id);
+}
+
 @Get(':id/contractor-assignments')
 getProjectContractorAssignments(
   @Param('id') id: string,

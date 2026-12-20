@@ -1,3 +1,5 @@
+import { ContractorReminderSettingsService } from './contractor-reminder-settings.service';
+import { ContractorAssignmentWhatsappResponseService } from './contractor-assignment-whatsapp-response.service';
 import { ComplaintResolutionFeedbackService } from './complaint-resolution-feedback.service';
 import {
   BadRequestException,
@@ -35,11 +37,70 @@ export class WhatsappController {
 
   private readonly whatsappService: WhatsappService,
 
+  private readonly contractorReminderSettingsService:
+    ContractorReminderSettingsService,
+
+  private readonly contractorAssignmentWhatsappResponseService:
+    ContractorAssignmentWhatsappResponseService,
+
   private readonly meetingAssignmentWhatsappResponseService:
     MeetingAssignmentWhatsappResponseService,
 ) {}
 
-    @Get('automation-management/rollout-check')
+    @Get('automation-management/contractor-reminder-settings')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('OWNER')
+  async getContractorReminderSettings() {
+    return this.contractorReminderSettingsService
+      .getSettings();
+  }
+
+  @Patch('automation-management/contractor-reminder-settings')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('OWNER')
+  async updateContractorReminderSettings(
+    @Body() body: {
+      daysBefore: number;
+      sendingTime: string;
+    },
+    @Req() req: Request & {
+      user?: {
+        id?: number;
+        userId?: number;
+        sub?: number;
+      };
+    },
+  ) {
+    const changedBy = Number(
+      req.user?.id ??
+      req.user?.userId ??
+      req.user?.sub,
+    );
+
+    if (
+      !Number.isSafeInteger(changedBy) ||
+      changedBy <= 0
+    ) {
+      throw new UnauthorizedException(
+        'Unable to identify authenticated user',
+      );
+    }
+
+    if (!body) {
+      throw new BadRequestException(
+        'Reminder settings are required',
+      );
+    }
+
+    return this.contractorReminderSettingsService
+      .updateSettings({
+        daysBefore: body.daysBefore,
+        sendingTime: body.sendingTime,
+        changedBy,
+      });
+  }
+
+  @Get('automation-management/rollout-check')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('OWNER',)
   checkAutomationRolloutRecipient(
@@ -408,6 +469,16 @@ try {
 } catch (error) {
   console.error(
     'WhatsApp meeting assignment response processing failed:',
+    error,
+  );
+}
+
+try {
+  await this.contractorAssignmentWhatsappResponseService
+    .handleIncomingMessage(message);
+} catch (error) {
+  console.error(
+    'WhatsApp contractor assignment response processing failed:',
     error,
   );
 }

@@ -1,3 +1,4 @@
+import { ProjectContractorWhatsappConfirmation } from '../whatsapp/project-contractor-whatsapp-confirmation.entity';
 import { StaffInspectionIncentive } from '../staff/staff-inspection-incentive.entity';
 import { StaffInspectionIncentivePolicy } from '../staff/staff-inspection-incentive-policy.entity';
 import { EntityManager as InspectionIncentiveEntityManager } from 'typeorm';
@@ -375,6 +376,7 @@ import {
 } from '../solar-mitra/solar-mitra-payout.entity';
 
 import { WhatsappService } from '../whatsapp/whatsapp.service';
+import { ContractorAssignmentWhatsappService } from '../whatsapp/contractor-assignment-whatsapp.service';
 
 import {
   ProjectContractorSlaBatch,
@@ -3019,6 +3021,8 @@ private readonly projectStaffNotificationService: ProjectStaffNotificationServic
 private readonly calculatorService: CalculatorService,
 
 private readonly whatsappService: WhatsappService,
+
+private readonly contractorAssignmentWhatsappService: ContractorAssignmentWhatsappService,
 
 ) {}
 
@@ -54757,6 +54761,10 @@ const contractorUpdateText = [
     : []),
 ].join(' | ');
 
+await this.contractorAssignmentWhatsappService.notifyAssignment(
+  savedAssignment.id,
+);
+
 await this.sendCustomerProjectUpdateWhatsapp(
   project,
   contractorUpdateText,
@@ -56553,6 +56561,205 @@ async resumeContractorSlaWork(
   });
 }
 
+
+async getProjectContractorWhatsappConfirmations(
+  projectId: number,
+) {
+  if (
+    !Number.isSafeInteger(projectId) ||
+    projectId <= 0
+  ) {
+    throw new BadRequestException(
+      'Invalid project ID',
+    );
+  }
+
+  const project =
+    await this.projectRepository.findOne({
+      where: { id: projectId },
+      select: ['id'],
+    });
+
+  if (!project) {
+    throw new NotFoundException(
+      'Project not found',
+    );
+  }
+
+  const confirmations =
+    await this.dataSource
+      .getRepository(
+        ProjectContractorWhatsappConfirmation,
+      )
+      .find({
+        where: { projectId },
+        order: {
+          assignmentId: 'ASC',
+          confirmationVersion: 'DESC',
+        },
+      });
+
+  if (!confirmations.length) {
+    return {
+      projectId,
+      total: 0,
+      data: [],
+    };
+  }
+
+  const referenceType =
+    'CONTRACTOR_WHATSAPP_CONFIRMATION';
+
+  const assignmentKey =
+    'CONTRACTOR_ASSIGNMENT_CONFIRMATION';
+
+  const reminderKey =
+    'CONTRACTOR_SCHEDULED_WORK_REMINDER';
+
+  const makeKey = (
+    id: number,
+    automationKey: string,
+    occurrenceKey: string,
+  ) =>
+    [
+      automationKey,
+      referenceType,
+      String(id),
+      occurrenceKey,
+    ].join(':');
+
+  const deduplicationKeys =
+    confirmations.flatMap((item) => [
+      makeKey(
+        item.id,
+        assignmentKey,
+        'assignment-confirmation',
+      ),
+      makeKey(
+        item.id,
+        assignmentKey,
+        'rejection-reason-prompt',
+      ),
+      makeKey(
+        item.id,
+        reminderKey,
+        'scheduled-work-reminder',
+      ),
+    ]);
+
+  const messages =
+    await this.dataSource
+      .getRepository(WhatsappMessage)
+      .find({
+        where: {
+          deduplicationKey:
+            In(deduplicationKeys),
+        },
+      });
+
+  const messageMap = new Map(
+    messages.map((message) => [
+      message.deduplicationKey,
+      message,
+    ]),
+  );
+
+  const getDelivery = (
+    item: ProjectContractorWhatsappConfirmation,
+    automationKey: string,
+    occurrenceKey: string,
+  ) => {
+    const message = messageMap.get(
+      makeKey(
+        item.id,
+        automationKey,
+        occurrenceKey,
+      ),
+    );
+
+    if (
+      !message ||
+      message.direction !== 'OUTBOUND' ||
+      message.automationKey !== automationKey ||
+      message.referenceType !== referenceType ||
+      String(message.referenceId) !==
+        String(item.id) ||
+      message.recipientPhone !==
+        item.recipientPhone
+    ) {
+      return null;
+    }
+
+    return {
+      status: message.status,
+      sentAt: message.sentAt,
+      deliveredAt: message.deliveredAt,
+      readAt: message.readAt,
+      failedAt: message.failedAt,
+      errorCode: message.errorCode,
+      errorMessage: message.errorMessage,
+    };
+  };
+
+  return {
+    projectId,
+    total: confirmations.length,
+    data: confirmations.map((item) => ({
+      id: item.id,
+      assignmentId: item.assignmentId,
+      projectId: item.projectId,
+      contractorId: item.contractorId,
+      contractorName: item.recipientName,
+      contractorPhone: item.recipientPhone,
+      confirmationVersion:
+        item.confirmationVersion,
+      isCurrent: item.isCurrent,
+      assignmentSnapshot:
+        item.assignmentSnapshot,
+      responseStatus: item.responseStatus,
+      requestStatus: item.requestStatus,
+      rejectionReason: item.rejectionReason,
+      assignedAt: item.assignedAt,
+      requestedAt: item.requestedAt,
+      respondedAt: item.respondedAt,
+      reasonRequestedAt:
+        item.reasonRequestedAt,
+      reasonReceivedAt:
+        item.reasonReceivedAt,
+      reminderStatus: item.reminderStatus,
+      reminderScheduledFor:
+        item.reminderScheduledFor,
+      reminderSentAt: item.reminderSentAt,
+      supersededAt: item.supersededAt,
+      errorMessage: item.errorMessage,
+      reasonErrorMessage:
+        item.reasonErrorMessage,
+      reminderErrorMessage:
+        item.reminderErrorMessage,
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+
+      assignmentDelivery: getDelivery(
+        item,
+        assignmentKey,
+        'assignment-confirmation',
+      ),
+
+      rejectionPromptDelivery: getDelivery(
+        item,
+        assignmentKey,
+        'rejection-reason-prompt',
+      ),
+
+      reminderDelivery: getDelivery(
+        item,
+        reminderKey,
+        'scheduled-work-reminder',
+      ),
+    })),
+  };
+}
+
 async getProjectContractorAssignments(projectId: number) {
   return this.projectContractorAssignmentRepository.find({
     where: { projectId },
@@ -57405,7 +57612,23 @@ async approveContractorRescheduleRequest(
   request.approvalNote = body?.approvalNote || '';
   request.approvedAt = new Date();
 
-  return this.projectContractorRescheduleRequestRepository.save(request);
+  const savedRequest =
+    await this.projectContractorRescheduleRequestRepository.save(
+      request,
+    );
+
+  if (
+    savedRequest.assignmentType ===
+    ContractorRescheduleAssignmentType.SITE_WORK
+  ) {
+    await this.contractorAssignmentWhatsappService
+      .handleAssignmentModification(
+        savedRequest.assignmentId,
+        false,
+      );
+  }
+
+  return savedRequest;
 }
 
 async rejectContractorRescheduleRequest(
@@ -58476,6 +58699,51 @@ async updateContractorAssignment(
     );
   }
 
+  const canModifyAssignmentDetails =
+    roles.includes('OWNER') ||
+    roles.includes('PROJECT_MANAGER');
+
+  const whatsappAssignmentSnapshot = (
+    item: ProjectContractorAssignment,
+  ) =>
+    JSON.stringify({
+      contractorId: Number(item.contractorId),
+      contractorPhone: String(
+        item.contractorPhone || '',
+      ).replace(/[^0-9]/g, ''),
+      workScope: String(item.workScope || ''),
+      assignedWorkItems: (
+        item.assignedWorkItems || []
+      ).map(String).sort(),
+    });
+
+  const previousWhatsappAssignmentSnapshot =
+    whatsappAssignmentSnapshot(assignment);
+
+  const previousWhatsappScheduledDate =
+    assignment.scheduledDate
+      ? new Date(assignment.scheduledDate).getTime()
+      : null;
+
+  const previousWhatsappWorkStatus =
+    assignment.status;
+
+  if (
+    !canModifyAssignmentDetails &&
+    [
+      'contractorId',
+      'contractorName',
+      'contractorPhone',
+      'workScope',
+      'assignedWorkItems',
+      'scheduledDate',
+    ].some((field) => body?.[field] !== undefined)
+  ) {
+    throw new ForbiddenException(
+      'Only authorized management can modify contractor assignment details',
+    );
+  }
+
   if (body?.contractorId !== undefined) {
   assignment.contractorId = Number(body.contractorId);
 }
@@ -58588,6 +58856,30 @@ const uploadedTypes = new Set(
   await this.projectContractorAssignmentRepository.save(
     assignment,
   );
+
+  const requiresFreshWhatsappConfirmation =
+    previousWhatsappAssignmentSnapshot !==
+    whatsappAssignmentSnapshot(savedAssignment);
+
+  const currentWhatsappScheduledDate =
+    savedAssignment.scheduledDate
+      ? new Date(savedAssignment.scheduledDate).getTime()
+      : null;
+
+  if (
+    requiresFreshWhatsappConfirmation ||
+    previousWhatsappScheduledDate !==
+      currentWhatsappScheduledDate ||
+    previousWhatsappWorkStatus !==
+      savedAssignment.status
+  ) {
+    await this.contractorAssignmentWhatsappService
+      .handleAssignmentModification(
+        savedAssignment.id,
+        requiresFreshWhatsappConfirmation,
+      );
+  }
+
 
 const currentAssignmentRemarks =
   String(
@@ -59093,6 +59385,14 @@ if (reassignedProject) {
     `contractor-reassigned-${savedNewAssignment.id}`,
   );
 }
+
+  await this.contractorAssignmentWhatsappService.invalidateAssignment(
+    oldAssignment.id,
+  );
+
+  await this.contractorAssignmentWhatsappService.notifyAssignment(
+    savedNewAssignment.id,
+  );
 
   return {
     message:

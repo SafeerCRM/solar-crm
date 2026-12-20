@@ -93,6 +93,34 @@ export class WhatsappService
 
   private readonly defaultAutomations: WhatsappAutomationDefinition[] = [
 
+    {
+      automationKey: 'CONTRACTOR_ASSIGNMENT_CONFIRMATION',
+      name: 'Contractor Assignment Confirmation',
+      triggerType: WhatsappAutomationTriggerType.EVENT,
+      recipientType: WhatsappRecipientType.STAFF,
+      templateName: 'contractor_assignment_confirmation_hi',
+      templateLanguage: 'hi',
+      triggerOffsetMinutes: null,
+      repeatAfterMinutes: null,
+      maxRepeatCount: null,
+      description:
+        'Notify contractors immediately when work is assigned, collect acceptance or rejection, and record the rejection reason.',
+    },
+    {
+      automationKey: 'CONTRACTOR_SCHEDULED_WORK_REMINDER',
+      name: 'Contractor Scheduled Work Reminder',
+      triggerType: WhatsappAutomationTriggerType.UPCOMING,
+      recipientType: WhatsappRecipientType.STAFF,
+      templateName: 'contractor_scheduled_work_reminder_hi',
+      templateLanguage: 'hi',
+      triggerOffsetMinutes: 1440,
+      repeatAfterMinutes: null,
+      maxRepeatCount: null,
+      description:
+        'Remind contractors about accepted and active assignments before or on the scheduled work date.',
+    },
+
+
   {
     automationKey: 'DEALER_COMPLAINT_RESOLUTION_FEEDBACK',
     name: 'Dealer Complaint Resolution Feedback',
@@ -2344,6 +2372,82 @@ if (
       'MEETING_ASSIGNMENT_RESPONSE_TEMPLATE_UNAVAILABLE_OUTSIDE_PRODUCTION_MODE',
   };
 }
+
+
+  if (
+    [
+      'CONTRACTOR_ASSIGNMENT_CONFIRMATION',
+      'CONTRACTOR_SCHEDULED_WORK_REMINDER',
+    ].includes(input.automationKey)
+  ) {
+    if (this.sendMode !== 'PRODUCTION') {
+      return {
+        sent: false,
+        reason: 'CONTRACTOR_TEMPLATE_REQUIRES_PRODUCTION',
+      };
+    }
+
+    const isConfirmation =
+      input.automationKey ===
+      'CONTRACTOR_ASSIGNMENT_CONFIRMATION';
+
+    const expectedTemplate = isConfirmation
+      ? 'contractor_assignment_confirmation_hi'
+      : 'contractor_scheduled_work_reminder_hi';
+
+    if (
+      templateName !== expectedTemplate ||
+      templateLanguage !== 'hi'
+    ) {
+      return {
+        sent: false,
+        reason: 'INVALID_CONTRACTOR_TEMPLATE',
+      };
+    }
+
+    const bodyComponent = components.find(
+      (component) => component.type === 'body',
+    );
+
+    if (!bodyComponent) {
+      return {
+        sent: false,
+        reason: 'CONTRACTOR_TEMPLATE_BODY_MISSING',
+      };
+    }
+
+    if (isConfirmation) {
+      const hasQuickReply = (index: string) =>
+        components.some((component) => {
+          if (
+            component.type !== 'button' ||
+            component.sub_type !== 'quick_reply' ||
+            String(component.index) !== index
+          ) {
+            return false;
+          }
+
+          const parameters = component.parameters;
+
+          return (
+            Array.isArray(parameters) &&
+            parameters.some(
+              (parameter: any) =>
+                parameter?.type === 'payload' &&
+                typeof parameter.payload === 'string' &&
+                parameter.payload.trim().length > 0,
+            )
+          );
+        });
+
+      if (!hasQuickReply('0') || !hasQuickReply('1')) {
+        return {
+          sent: false,
+          reason: 'CONTRACTOR_CONFIRMATION_BUTTONS_MISSING',
+        };
+      }
+    }
+  }
 
   if (this.sendMode === 'TEST') {
     templateName =

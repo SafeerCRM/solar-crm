@@ -1,5 +1,8 @@
 'use client';
 
+import ContractorWhatsappConfirmations from './ContractorWhatsappConfirmations';
+
+
 import {
   useEffect,
   useMemo,
@@ -6592,6 +6595,16 @@ const isLoanProcessCompleted =
   <h2 className="text-xl font-bold text-gray-800">
     Contractor Assignment History
   </h2>
+
+  {hasRole(['OWNER', 'PROJECT_MANAGER']) && (
+    <ContractorWhatsappConfirmations
+      key={String(projectId)}
+      projectId={Number(projectId)}
+      assignments={contractorAssignments}
+    />
+  )}
+
+
 
   <div
     id="contractor-comments"

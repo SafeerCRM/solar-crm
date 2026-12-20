@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import ContractorReminderSettings from './ContractorReminderSettings';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL;
 const ROOT = '/webhooks/whatsapp/automation-management';
@@ -851,6 +852,8 @@ useEffect(() => {
         ))}
       </div>
       <p className="text-xs text-gray-500">Message counts reflect each record's latest status, not the number of historical delivery events.</p>
+
+      <ContractorReminderSettings />
 
       <section className="overflow-hidden rounded-2xl border bg-white shadow-sm">
         <div className="border-b p-5">
