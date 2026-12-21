@@ -408,7 +408,7 @@ export class ContractorAssignmentWhatsappService {
           .getRepository(ProjectContractor)
           .findOne({
             where: {
-              id: assignment.contractorId,
+              linkedUserId: assignment.contractorId,
               isActive: true,
             },
           });
@@ -572,7 +572,7 @@ export class ContractorAssignmentWhatsappService {
           .getRepository(ProjectContractor)
           .findOne({
             where: {
-              id: confirmation.contractorId,
+              linkedUserId: confirmation.contractorId,
               isActive: true,
             },
           });

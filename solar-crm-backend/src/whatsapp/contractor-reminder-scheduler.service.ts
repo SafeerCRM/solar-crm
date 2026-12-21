@@ -391,7 +391,7 @@ export class ContractorReminderSchedulerService {
               .getRepository(ProjectContractor)
               .findOne({
                 where: {
-                  id: confirmation.contractorId,
+                  linkedUserId: confirmation.contractorId,
                   isActive: true,
                 },
               });
@@ -558,7 +558,7 @@ export class ContractorReminderSchedulerService {
           .getRepository(ProjectContractor)
           .findOne({
             where: {
-              id: confirmation.contractorId,
+              linkedUserId: confirmation.contractorId,
               isActive: true,
             },
           });
