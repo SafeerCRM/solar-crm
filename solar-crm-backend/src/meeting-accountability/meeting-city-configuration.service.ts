@@ -629,7 +629,7 @@ export class MeetingCityConfigurationService {
 
     if (
       typeof rawLimit === 'string' &&
-      !/^\\d+$/.test(rawLimit.trim())
+      !/^\d+$/.test(rawLimit.trim())
     ) {
       throw new BadRequestException(
         'Round-robin limit must be a positive integer',
