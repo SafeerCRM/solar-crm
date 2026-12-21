@@ -494,7 +494,7 @@ export class ContractorAssignmentWhatsappService {
         const confirmation = repository.create({
           assignmentId,
           projectId: assignment.projectId,
-          contractorId: contractor.id,
+          contractorId: assignment.contractorId,
           confirmationVersion:
             (latest?.confirmationVersion || 0) + 1,
           isCurrent: true,
@@ -505,7 +505,7 @@ export class ContractorAssignmentWhatsappService {
             100,
           ),
           assignmentSnapshot: {
-            contractorId: contractor.id,
+            contractorId: assignment.contractorId,
             workScope: assignment.workScope,
             assignedWorkItems: workItems,
             scheduledDate:
