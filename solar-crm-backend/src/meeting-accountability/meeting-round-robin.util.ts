@@ -205,6 +205,25 @@ export async function consumeMeetingRoundRobinPosition(
     ],
   );
 
+  // TypeORM PostgreSQL UPDATE queries can return
+  // [returnedRows, affectedRowCount] instead of flat rows.
+  const returnedRows = Array.isArray(updatedRows[0])
+    ? updatedRows[0]
+    : updatedRows;
+
+  const totalAssignments =
+    returnedRows[0]?.total_assignments;
+
+  if (
+    totalAssignments === undefined ||
+    totalAssignments === null ||
+    !/^[1-9][0-9]*$/.test(String(totalAssignments))
+  ) {
+    throw new Error(
+      'Invalid round-robin assignment counter returned by database',
+    );
+  }
+
   return {
     queue,
     metadata: {
@@ -213,7 +232,7 @@ export async function consumeMeetingRoundRobinPosition(
       effectivePoolSize: pool.length,
       rotationPosition: position + 1,
       dailyAssignmentNumber: String(
-        updatedRows[0].total_assignments,
+        totalAssignments,
       ),
       poolManagerUserIds: pool.map(
         (item) => item.managerUserId,
