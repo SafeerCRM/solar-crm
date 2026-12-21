@@ -263,6 +263,35 @@ export class MeetingCityConfigurationService {
         },
       });
 
+    const roundRobinRows: Array<{
+      cityKey: string;
+      roundRobinLimit: number;
+      updatedByName: string | null;
+      updatedAt: Date | null;
+    }> = await (
+      tx || this.priorityRepository.manager
+    ).query(`
+      SELECT
+        city_key AS "cityKey",
+        round_robin_limit AS "roundRobinLimit",
+        updated_by_name AS "updatedByName",
+        updated_at AS "updatedAt"
+      FROM public.meeting_city_round_robin_config
+    `);
+
+    const roundRobinMap = new Map(
+      roundRobinRows.map((row) => [
+        row.cityKey,
+        row,
+      ]),
+    );
+
+    const readyManagerIds = new Set(
+      managers
+        .filter((manager) => manager.isReady && manager.staffId)
+        .map((manager) => manager.userId),
+    );
+
     const cityKeys = new Set<string>();
 
     for (const manager of managers) {
@@ -313,6 +342,65 @@ export class MeetingCityConfigurationService {
 
           configuredManagers:
             cityPriorities.length,
+
+          roundRobin: (() => {
+            const saved = roundRobinMap.get(cityKey);
+
+            const roundRobinLimit =
+              saved?.roundRobinLimit ?? 3;
+
+            const eligiblePriorities = cityPriorities
+              .filter((item) =>
+                readyManagerIds.has(item.managerUserId),
+              )
+              .sort(
+                (a, b) =>
+                  a.priority - b.priority ||
+                  a.id - b.id,
+              );
+
+            const rotationPool = eligiblePriorities.slice(
+              0,
+              roundRobinLimit,
+            );
+
+            const overflowPool = eligiblePriorities.slice(
+              roundRobinLimit,
+            );
+
+            return {
+              roundRobinLimit,
+
+              eligibleManagerCount:
+                eligiblePriorities.length,
+
+              effectivePoolSize:
+                rotationPool.length,
+
+              overflowManagerCount:
+                overflowPool.length,
+
+              rotationManagerUserIds:
+                rotationPool.map(
+                  (item) => item.managerUserId,
+                ),
+
+              overflowManagerUserIds:
+                overflowPool.map(
+                  (item) => item.managerUserId,
+                ),
+
+              updatedByName:
+                saved?.updatedByName ?? null,
+
+              updatedAt:
+                saved?.updatedAt ?? null,
+
+              resetTimezone: 'Asia/Kolkata',
+
+              resetTime: '00:00',
+            };
+          })(),
 
           priorities: cityPriorities,
 
@@ -513,6 +601,120 @@ export class MeetingCityConfigurationService {
 
           await priorityRepo.save(item);
         }
+      },
+    );
+
+    return this.getConfiguration();
+  }
+
+  async saveCityRoundRobin(
+    body: Record<string, any>,
+    user: any,
+  ) {
+    this.assertOwner(user);
+
+    const cityKey =
+      this.validateCity(body?.cityKey);
+
+    const rawLimit = body?.roundRobinLimit;
+
+    if (
+      typeof rawLimit !== 'number' &&
+      typeof rawLimit !== 'string'
+    ) {
+      throw new BadRequestException(
+        'Valid round-robin limit is required',
+      );
+    }
+
+    if (
+      typeof rawLimit === 'string' &&
+      !/^\\d+$/.test(rawLimit.trim())
+    ) {
+      throw new BadRequestException(
+        'Round-robin limit must be a positive integer',
+      );
+    }
+
+    const roundRobinLimit = Number(rawLimit);
+
+    if (
+      !Number.isSafeInteger(roundRobinLimit) ||
+      roundRobinLimit < 1 ||
+      roundRobinLimit > 2147483647
+    ) {
+      throw new BadRequestException(
+        'Round-robin limit must be a positive integer',
+      );
+    }
+
+    await this.settingsService.getSettings();
+
+    const actor = this.getActor(user);
+
+    await this.priorityRepository.manager.transaction(
+      async (tx) => {
+        // Serialize with city priority changes and assignments.
+        await tx
+          .getRepository(MeetingAccountabilitySettings)
+          .findOneOrFail({
+            where: { id: 1 },
+            lock: {
+              mode: 'pessimistic_write',
+            },
+          });
+
+        const configuredCount = await tx
+          .getRepository(MeetingCityPriority)
+          .count({
+            where: {
+              cityKey,
+              isActive: true,
+            },
+          });
+
+        if (configuredCount === 0) {
+          throw new BadRequestException(
+            'Configure Meeting Manager priorities for this city first',
+          );
+        }
+
+        if (roundRobinLimit > configuredCount) {
+          throw new BadRequestException(
+            `Round-robin limit cannot exceed the ${configuredCount} configured managers`,
+          );
+        }
+
+        await tx.query(
+          `
+            INSERT INTO public.meeting_city_round_robin_config (
+              city_key,
+              round_robin_limit,
+              updated_by,
+              updated_by_name
+            )
+            VALUES ($1, $2, $3, $4)
+
+            ON CONFLICT (city_key)
+            DO UPDATE SET
+              round_robin_limit =
+                EXCLUDED.round_robin_limit,
+
+              updated_by =
+                EXCLUDED.updated_by,
+
+              updated_by_name =
+                EXCLUDED.updated_by_name,
+
+              updated_at = now()
+          `,
+          [
+            cityKey,
+            roundRobinLimit,
+            actor.updatedBy,
+            actor.updatedByName,
+          ],
+        );
       },
     );
 

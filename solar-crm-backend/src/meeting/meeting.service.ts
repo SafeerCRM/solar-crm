@@ -1560,6 +1560,7 @@ solarMiterPhone: this.isSolarFranchise(user)
               user,
               {
                 assignmentSource: 'MEETING_CREATED',
+                consumeRoundRobinPosition: true,
               },
               tx,
             );

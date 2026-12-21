@@ -3364,6 +3364,8 @@ if (trackingEnabled || geographyRequired) {
           assignmentSource:
             'TELECALLING_CONVERSION',
 
+          consumeRoundRobinPosition: true,
+
           contactCity:
             contact.city || undefined,
         },

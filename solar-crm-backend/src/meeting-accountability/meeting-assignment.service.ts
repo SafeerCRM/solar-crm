@@ -1,6 +1,11 @@
 import { MeetingGeographyService } from './meeting-geography.service';
 
 import {
+  consumeMeetingRoundRobinPosition,
+  type MeetingRoundRobinMetadata,
+} from './meeting-round-robin.util';
+
+import {
   Injectable,
   BadRequestException,
   NotFoundException,
@@ -3183,6 +3188,7 @@ async reassignMeetingWithAccountability(
   assignmentSource?: string;
   preferredManagerUserId?: number;
   preserveHistoricalOwnership?: boolean;
+  consumeRoundRobinPosition?: boolean;
 },
 existingTransaction?: EntityManager,
   ) {
@@ -3564,7 +3570,35 @@ const resolution = standardizedLocation
   queue.unshift(preferredManager);
 }
 
-const selected = queue[0];
+let roundRobinMetadata: MeetingRoundRobinMetadata | null = null;
+
+        const shouldConsumeRoundRobin =
+          !isManualAssignment &&
+          options?.consumeRoundRobinPosition === true &&
+          options?.preserveHistoricalOwnership !== true &&
+          (
+            options?.assignmentSource === 'MEETING_CREATED' ||
+            options?.assignmentSource === 'TELECALLING_CONVERSION'
+          );
+
+        if (shouldConsumeRoundRobin) {
+          const rotation =
+            await consumeMeetingRoundRobinPosition(
+              tx,
+              cityKey,
+              queue,
+            );
+
+          queue.splice(
+            0,
+            queue.length,
+            ...rotation.queue,
+          );
+
+          roundRobinMetadata = rotation.metadata;
+        }
+
+        const selected = queue[0];
 
         const manager = managerMap.get(
           selected.managerUserId,
@@ -3618,6 +3652,8 @@ const selected = queue[0];
   ...this.createSettingsSnapshot(
     settings,
   ),
+
+  roundRobin: roundRobinMetadata,
 
   preserveHistoricalOwnership:
     options?.preserveHistoricalOwnership === true,
@@ -3750,7 +3786,9 @@ const selected = queue[0];
           remarks:
   isManualAssignment
     ? 'Assigned to manually selected Meeting Manager'
-    : 'Assigned according to configured city priority',
+    : roundRobinMetadata
+      ? 'Assigned according to daily city round robin'
+      : 'Assigned according to configured city priority',
 
           metadata: {
             cityKey,
@@ -3764,6 +3802,8 @@ preferredManagerUserId,
 
             previousAssignedToName:
               meeting.assignedToName || null,
+
+            roundRobin: roundRobinMetadata,
 
             priority:
               selected.priority,

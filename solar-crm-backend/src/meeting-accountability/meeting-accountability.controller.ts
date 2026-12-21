@@ -178,6 +178,19 @@ export class MeetingAccountabilityController {
       );
   }
 
+  @Put('city-round-robin')
+  @Roles('OWNER')
+  async saveCityRoundRobin(
+    @Body() body: Record<string, any>,
+    @Req() req: any,
+  ) {
+    return this.cityConfigurationService
+      .saveCityRoundRobin(
+        body,
+        req.user,
+      );
+  }
+
   @Put('city-alias')
   @Roles('OWNER')
   async saveCityAlias(
