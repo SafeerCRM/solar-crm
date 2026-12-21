@@ -97,7 +97,22 @@ export async function consumeMeetingRoundRobinPosition(
     })),
   );
 
-  // Use database time and the Indian calendar date.
+  // Serialize rotation for this city before determining
+  // the Indian calendar date. A request waiting across
+  // midnight must use the date after obtaining this lock.
+  await tx.query(
+    `
+      SELECT pg_advisory_xact_lock(
+        hashtextextended(
+          'meeting-round-robin:' || $1::text,
+          0
+        )
+      )
+    `,
+    [cityKey],
+  );
+
+  // Use database time after acquiring the city lock.
   const dateRows = await tx.query(
     `
       SELECT to_char(
