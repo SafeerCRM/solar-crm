@@ -888,7 +888,7 @@ setSavedCalculatorId(savedCalculatorId);
               className={inputClassName}
             >
               <option value="DCR">DCR</option>
-              {/* <option value="NONDCR">NONDCR</option> */}
+               <option value="NONDCR">NONDCR</option> 
             </select>
           </div>
 
