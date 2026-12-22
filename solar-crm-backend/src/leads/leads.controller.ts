@@ -93,12 +93,16 @@ getLeadManagerLeadCount(@Param('id') id: string, @Req() req: any) {
   }
 
   @Get('autocall')
-getLeadsForAutoCall(@CurrentUser() user: any, @Res({ passthrough: true }) res: any) {
+getLeadsForAutoCall(
+  @CurrentUser() user: any,
+  @Query('categoryId') categoryId: string | undefined,
+  @Res({ passthrough: true }) res: any,
+) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
 
-  return this.leadsService.getLeadsForAutoCall(user);
+  return this.leadsService.getLeadsForAutoCall(user, categoryId);
 }
 
 @Patch('transfer-leads')
@@ -152,6 +156,29 @@ async exportCsv(
   @UseInterceptors(FileInterceptor('file'))
   importCsv(@UploadedFile() file: any, @CurrentUser() user: any) {
     return this.leadsService.importCsv(file, user);
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('OWNER')
+  @Post('import/category/:categoryId')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: {
+        fileSize: 5 * 1024 * 1024,
+      },
+    }),
+  )
+  importCategoryLeads(
+    @Param('categoryId', ParseIntPipe)
+    categoryId: number,
+    @UploadedFile() file: any,
+    @CurrentUser() user: any,
+  ) {
+    return this.leadsService.importCategoryLeads(
+      file,
+      categoryId,
+      user,
+    );
   }
 
   @Get('assigned/:userId')

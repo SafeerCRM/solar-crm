@@ -72,6 +72,10 @@ potential: LeadPotential;
   @Column({ nullable: true })
   source: string;
 
+  @Column({ type: 'integer', nullable: true })
+  categoryId: number | null;
+
+
   @Column({
     type: 'enum',
     enum: LeadStatus,

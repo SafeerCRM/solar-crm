@@ -11,6 +11,7 @@ import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Customer } from '../customer/customer.entity';
+import { User, UserRole } from '../users/user.entity';
 import { Project } from '../project/project.entity';
 import { CustomerComplaint } from './customer-complaint.entity';
 import { CustomerReferral } from './customer-referral.entity';
@@ -77,7 +78,12 @@ import { LeadsService } from '../leads/leads.service';
 import { MeetingService } from '../meeting/meeting.service';
 import { CustomerReferralStatus } from './customer-referral.entity';
 import { TelecallingContact, ContactStatus } from '../telecalling/telecalling-contact.entity';
-import { Lead } from '../leads/lead.entity';
+import {
+  Lead,
+  LeadStatus,
+  LeadPotential,
+} from '../leads/lead.entity';
+import { LeadCategory } from '../leads/lead-category.entity';
 import { Meeting } from '../meeting/meeting.entity';
 import {
   ProjectInsurancePlan,
@@ -2879,26 +2885,305 @@ return savedComplaint;
   });
 }
 
-  async createReferral(body: any) {
-  const referral: any = new CustomerReferral();
+  async createReferral(
+    body: any,
+    options: {
+      fromCustomerPortal?: boolean;
+      actor?: any;
+    } = {},
+  ) {
+    const customerId = Number(body?.customerId);
 
-  Object.assign(referral, {
-    ...body,
-    customerId: Number(body.customerId),
-    rewardAmount: Number(body.rewardAmount || 5000),
-  });
+    if (
+      !Number.isSafeInteger(customerId) ||
+      customerId <= 0 ||
+      customerId > 2147483647
+    ) {
+      throw new BadRequestException(
+        'Valid customer is required',
+      );
+    }
 
-  const savedReferral = await this.referralRepository.save(referral);
+    const referredName = String(
+      body?.referredName || '',
+    ).trim();
 
-  await this.addReferralActivity(
-    savedReferral.id,
-    'REFERRAL_CREATED',
-    'Referral Submitted',
-    `Referral submitted for ${savedReferral.referredName}.`,
-  );
+    const rawPhone = String(
+      body?.referredPhone || '',
+    ).trim();
 
-  return savedReferral;
-}
+    const digits = rawPhone.replace(/\D/g, '');
+
+    const validPhoneFormat =
+      /^\+?[0-9\s()-]+$/.test(rawPhone) &&
+      (
+        digits.length === 10 ||
+        (
+          digits.length === 12 &&
+          digits.startsWith('91')
+        ) ||
+        (
+          digits.length === 11 &&
+          digits.startsWith('0')
+        )
+      );
+
+    if (!referredName) {
+      throw new BadRequestException(
+        'Referred customer name is required',
+      );
+    }
+
+    if (!validPhoneFormat) {
+      throw new BadRequestException(
+        'Valid 10 digit referred customer phone is required',
+      );
+    }
+
+    const referredPhone = digits.slice(-10);
+
+    const referredCity = String(
+      body?.referredCity || '',
+    ).trim();
+
+    const referredAddress = String(
+      body?.referredAddress || '',
+    ).trim();
+
+    const remarks = String(
+      body?.remarks || '',
+    ).trim();
+
+    return this.referralRepository.manager.transaction(
+      async (manager) => {
+        const customer = await manager
+          .getRepository(Customer)
+          .findOne({
+            where: {
+              id: customerId,
+              isHidden: false,
+            },
+          });
+
+        if (!customer) {
+          throw new NotFoundException(
+            'Customer not found',
+          );
+        }
+
+        if (
+          options.fromCustomerPortal &&
+          !customer.isPortalEnabled
+        ) {
+          throw new UnauthorizedException(
+            'Customer portal access is disabled',
+          );
+        }
+
+        const customerPhone = String(
+          customer.mobile || '',
+        )
+          .replace(/\D/g, '')
+          .slice(-10);
+
+        if (
+          customerPhone &&
+          customerPhone === referredPhone
+        ) {
+          throw new BadRequestException(
+            'Customer cannot refer their own mobile number',
+          );
+        }
+
+        // Follow the same lock order as other
+        // CRM lead creation workflows.
+        await manager.query(
+          `SELECT pg_advisory_xact_lock(
+            hashtext($1),
+            hashtext($2)
+          )`,
+          ['CRM_LEAD_PHONE', referredPhone],
+        );
+
+        const existingReferral = await manager
+          .getRepository(CustomerReferral)
+          .createQueryBuilder('referral')
+          .where(
+            `RIGHT(
+              REGEXP_REPLACE(
+                COALESCE(referral."referredPhone", ''),
+                '[^0-9]',
+                '',
+                'g'
+              ),
+              10
+            ) = :phone`,
+            { phone: referredPhone },
+          )
+          .getOne();
+
+        if (existingReferral) {
+          throw new BadRequestException(
+            'A customer referral already exists for this number',
+          );
+        }
+
+        const category = await manager
+          .getRepository(LeadCategory)
+          .findOne({
+            where: {
+              code: 'CUSTOMER_REFERENCE',
+            },
+          });
+
+        if (
+          !category ||
+          !category.isActive ||
+          !category.allowCrmWorkflow
+        ) {
+          throw new BadRequestException(
+            'Customer Reference lead category is unavailable',
+          );
+        }
+
+        const actorId = Number(
+          options.actor?.id ||
+          options.actor?.userId ||
+          0,
+        );
+
+        const actorName = options.fromCustomerPortal
+          ? 'Customer Referral'
+          : String(
+              options.actor?.name ||
+              options.actor?.email ||
+              'Customer Referral',
+            );
+
+        const lead =
+          await this.leadService
+            .createLeadWithDuplicateProtection(
+              {
+                name: referredName,
+                phone: referredPhone,
+                city: referredCity,
+                address: referredAddress,
+
+                source: 'CUSTOMER_REFERRAL',
+
+                status: LeadStatus.NEW,
+                potential: LeadPotential.LOW,
+                potentialPercentage: 15,
+
+                remarks:
+                  `Customer referral from ${
+                    customer.customerName
+                  } (${customer.customerCode}).\n\n${remarks}`,
+
+                createdBy:
+                  !options.fromCustomerPortal &&
+                  Number.isSafeInteger(actorId) &&
+                  actorId > 0
+                    ? actorId
+                    : undefined,
+
+                createdByName: actorName,
+              },
+              undefined,
+              undefined,
+              manager,
+              {
+                categoryId: category.id,
+                entryMode: 'CRM',
+                preserveExplicitAssignment: false,
+              },
+            );
+
+        const referralRepository =
+          manager.getRepository(CustomerReferral);
+
+        const referral = referralRepository.create({
+          customerId: customer.id,
+          customerCode: customer.customerCode,
+          referrerName: customer.customerName,
+          referrerPhone: customer.mobile,
+
+          referredName,
+          referredPhone,
+          referredCity,
+          referredAddress,
+          remarks,
+
+          status: CustomerReferralStatus.LEAD_CREATED,
+
+          linkedLeadId: lead.id,
+
+          assignedTo: lead.assignedTo || undefined,
+          assignedToName:
+            lead.leadManagerName || undefined,
+          assignedToRole:
+            lead.leadManagerRole || undefined,
+          assignedAt:
+            lead.assignedTo ? new Date() : undefined,
+
+          rewardAmount: 5000,
+          rewardPaid: false,
+          isHidden: false,
+        });
+
+        const savedReferral =
+          await referralRepository.save(referral);
+
+        const activityRepository =
+          manager.getRepository(
+            CustomerReferralActivity,
+          );
+
+        await activityRepository.save([
+          {
+            referralId: savedReferral.id,
+            activityType: 'REFERRAL_CREATED',
+            activityTitle: 'Referral Submitted',
+            activityDescription:
+              `Referral submitted for ${referredName}.`,
+            performedBy:
+              !options.fromCustomerPortal &&
+              actorId > 0
+                ? actorId
+                : undefined,
+            performedByName:
+              options.fromCustomerPortal
+                ? customer.customerName
+                : actorName,
+          },
+          {
+            referralId: savedReferral.id,
+            activityType: 'LEAD_CREATED',
+            activityTitle: 'Lead Created',
+            activityDescription:
+              `Lead #${lead.id} created automatically from customer referral.`,
+            performedByName: 'System',
+          },
+        ]);
+
+        if (lead.assignedTo) {
+          await activityRepository.save({
+            referralId: savedReferral.id,
+            activityType: 'ASSIGNED',
+            activityTitle: 'Referral Assigned',
+            activityDescription:
+              `Automatically assigned to ${
+                lead.leadManagerName ||
+                lead.assignedTo
+              }.`,
+            performedByName: 'System',
+          });
+        }
+
+        return savedReferral;
+      },
+    );
+  }
 
 async assignReferral(
   id: number,
@@ -2911,6 +3196,15 @@ async assignReferral(
 
   if (!referral) {
     throw new NotFoundException('Referral not found');
+  }
+
+  // Referrals already converted into CRM leads
+  // must be assigned through the Leads module.
+  // Do not create or reactivate a Telecalling Contact.
+  if (referral.linkedLeadId) {
+    throw new BadRequestException(
+      'This referral is already linked to a CRM lead. Manage its assignment from the Leads module.',
+    );
   }
 
   if (!body?.assignedTo) {
@@ -4296,6 +4590,29 @@ private async buildReferralProgressSnapshotsBulk(
     );
   });
 
+  // Fetch current assignees in one query.
+  const assignedUserIds = unique(
+    selectedLeads
+      .map((lead: any) => Number(lead?.assignedTo || 0))
+      .filter((id: number) => id > 0),
+  );
+
+  const assignedUsers = assignedUserIds.length
+    ? await this.referralRepository.manager
+        .getRepository(User)
+        .createQueryBuilder('u')
+        .select(['u.id', 'u.name', 'u.roles'])
+        .where('u.id IN (:...assignedUserIds)', {
+          assignedUserIds,
+        })
+        .getMany()
+    : [];
+
+  const assignedUsersById = firstBy(
+    assignedUsers,
+    (u: any) => Number(u.id),
+  );
+
   const selectedLeadIds = unique(
     selectedLeads.map((l: any) => Number(l?.id || 0)),
   ).filter(Boolean);
@@ -4341,6 +4658,33 @@ private async buildReferralProgressSnapshotsBulk(
 
     const lead = selectedLeads[index];
 
+    const useCurrentLeadAssignment =
+      Boolean(referral.linkedLeadId) &&
+      Number(lead?.id) === Number(referral.linkedLeadId);
+
+    const currentAssignee = useCurrentLeadAssignment
+      ? assignedUsersById.get(Number(lead?.assignedTo))
+      : null;
+
+    const currentAssignment = useCurrentLeadAssignment
+      ? {
+          assignedTo: lead?.assignedTo || null,
+          assignedToName: currentAssignee?.name || '',
+          assignedToRole:
+            currentAssignee?.roles?.includes(UserRole.LEAD_MANAGER)
+              ? 'LEAD_MANAGER'
+              : currentAssignee?.roles?.[0] || '',
+        }
+      : {
+          assignedTo: referral.assignedTo,
+          assignedToName:
+            referral.assignedToName ||
+            contact?.assignedToName ||
+            '',
+          assignedToRole: referral.assignedToRole,
+        };
+
+
     const meeting =
       meetingsById.get(Number(referral.linkedMeetingId)) ||
       (lead?.id
@@ -4381,6 +4725,7 @@ private async buildReferralProgressSnapshotsBulk(
 
     return {
       ...referral,
+      ...currentAssignment,
       status: calculatedStatus,
       calculatedStatus,
       crmProgress: {
@@ -4389,10 +4734,7 @@ private async buildReferralProgressSnapshotsBulk(
         meetingId: meeting?.id || referral.linkedMeetingId || null,
         projectId: project?.id || referral.linkedProjectId || null,
         projectStatus: project?.status || '',
-        assignedToName:
-          referral.assignedToName ||
-          contact?.assignedToName ||
-          '',
+        assignedToName: currentAssignment.assignedToName,
       },
     };
   });
@@ -4430,6 +4772,42 @@ private async buildReferralProgressSnapshot(referral: any) {
       .orderBy('lead.createdAt', 'DESC')
       .getOne();
   }
+
+  const useCurrentLeadAssignment =
+    Boolean(referral.linkedLeadId) &&
+    Number(lead?.id) === Number(referral.linkedLeadId);
+
+  const currentAssignee =
+    useCurrentLeadAssignment && lead?.assignedTo
+      ? await this.referralRepository.manager
+          .getRepository(User)
+          .findOne({
+            where: { id: Number(lead.assignedTo) },
+            select: {
+              id: true,
+              name: true,
+              roles: true,
+            },
+          })
+      : null;
+
+  const currentAssignment = useCurrentLeadAssignment
+    ? {
+        assignedTo: lead?.assignedTo || null,
+        assignedToName: currentAssignee?.name || '',
+        assignedToRole:
+          currentAssignee?.roles?.includes(UserRole.LEAD_MANAGER)
+            ? 'LEAD_MANAGER'
+            : currentAssignee?.roles?.[0] || '',
+      }
+    : {
+        assignedTo: referral.assignedTo,
+        assignedToName:
+          referral.assignedToName ||
+          contact?.assignedToName ||
+          '',
+        assignedToRole: referral.assignedToRole,
+      };
 
   let meeting: any = null;
 
@@ -4499,6 +4877,7 @@ private async buildReferralProgressSnapshot(referral: any) {
 
   return {
     ...referral,
+    ...currentAssignment,
     status: calculatedStatus,
     calculatedStatus,
     crmProgress: {
@@ -4507,66 +4886,275 @@ private async buildReferralProgressSnapshot(referral: any) {
       meetingId: meeting?.id || referral.linkedMeetingId || null,
       projectId: project?.id || referral.linkedProjectId || null,
       projectStatus: project?.status || '',
-      assignedToName:
-        referral.assignedToName ||
-        contact?.assignedToName ||
-        '',
+      assignedToName: currentAssignment.assignedToName,
     },
   };
 }
 
 async convertReferralToLead(id: number, user: any) {
-  const referral = await this.referralRepository.findOne({
-    where: { id },
-  });
+    const savedReferral =
+      await this.referralRepository.manager.transaction(
+        async (manager) => {
+          const referralRepository =
+            manager.getRepository(CustomerReferral);
 
-  if (!referral) {
-    throw new NotFoundException('Referral not found');
+          const referral =
+            await referralRepository.findOne({
+              where: { id },
+              lock: {
+                mode: 'pessimistic_write',
+              },
+            });
+
+          if (!referral) {
+            throw new NotFoundException(
+              'Referral not found',
+            );
+          }
+
+          if (referral.linkedLeadId) {
+            throw new BadRequestException(
+              'Lead already created for this referral',
+            );
+          }
+
+          if (
+            referral.rewardPaid ||
+            referral.status === CustomerReferralStatus.REWARD_PAID ||
+            referral.linkedProjectId ||
+            referral.linkedMeetingId ||
+            [
+              CustomerReferralStatus.PROJECT_CREATED,
+              CustomerReferralStatus.PROJECT_COMPLETED,
+              CustomerReferralStatus.REWARD_PAYABLE,
+              CustomerReferralStatus.MEETING_SCHEDULED,
+              CustomerReferralStatus.MEETING_DONE,
+              CustomerReferralStatus.REJECTED,
+            ].includes(referral.status)
+          ) {
+            throw new BadRequestException(
+              'This referral requires historical record review before conversion',
+            );
+          }
+
+          if (referral.isHidden) {
+            throw new BadRequestException(
+              'Hidden referral cannot be converted',
+            );
+          }
+
+          const rawPhone = String(
+            referral.referredPhone || '',
+          ).trim();
+
+          const digits = rawPhone.replace(/\D/g, '');
+
+          const validPhoneFormat =
+            /^\+?[0-9\s()-]+$/.test(rawPhone) &&
+            (
+              digits.length === 10 ||
+              (
+                digits.length === 12 &&
+                digits.startsWith('91')
+              ) ||
+              (
+                digits.length === 11 &&
+                digits.startsWith('0')
+              )
+            );
+
+          if (!validPhoneFormat) {
+            throw new BadRequestException(
+              'Valid 10 digit customer phone is required',
+            );
+          }
+
+          const phone = digits.slice(-10);
+
+          if (!String(referral.referredName || '').trim()) {
+            throw new BadRequestException(
+              'Referred customer name is required',
+            );
+          }
+
+          await manager.query(
+            `SELECT pg_advisory_xact_lock(
+              hashtext($1),
+              hashtext($2)
+            )`,
+            ['CRM_LEAD_PHONE', phone],
+          );
+
+          // Historical duplicate referrals require
+          // ownership reconciliation before conversion.
+          const duplicateReferral =
+            await referralRepository
+              .createQueryBuilder('r')
+              .where('r.id <> :id', { id: referral.id })
+              .andWhere(
+                `RIGHT(
+                  REGEXP_REPLACE(
+                    COALESCE(r."referredPhone", ''),
+                    '[^0-9]',
+                    '',
+                    'g'
+                  ),
+                  10
+                ) = :phone`,
+                { phone },
+              )
+              .getOne();
+
+          if (duplicateReferral) {
+            throw new BadRequestException(
+              'Duplicate historical referrals require ownership review before conversion',
+            );
+          }
+
+          // Do not create a fresh lead when an
+          // existing project already matches the phone.
+          const existingProject = await manager
+            .getRepository(Project)
+            .createQueryBuilder('p')
+            .where('p.isHidden = false')
+            .andWhere(
+              `RIGHT(
+                REGEXP_REPLACE(
+                  COALESCE(p."customerPhone", ''),
+                  '[^0-9]',
+                  '',
+                  'g'
+                ),
+                10
+              ) = :phone`,
+              { phone },
+            )
+            .getOne();
+
+          if (existingProject) {
+            throw new BadRequestException(
+              'An existing project matches this referral. Review historical attribution before conversion.',
+            );
+          }
+
+          const category = await manager
+            .getRepository(LeadCategory)
+            .findOne({
+              where: {
+                code: 'CUSTOMER_REFERENCE',
+              },
+            });
+
+          if (
+            !category ||
+            !category.isActive ||
+            !category.allowCrmWorkflow
+          ) {
+            throw new BadRequestException(
+              'Customer Reference lead category is unavailable',
+            );
+          }
+
+          const actorId = Number(
+            user?.id || user?.userId || 0,
+          );
+
+          const actorName = String(
+            user?.name || user?.email || 'System',
+          );
+
+          const lead =
+            await this.leadService
+              .createLeadWithDuplicateProtection(
+                {
+                  name: referral.referredName,
+                  phone,
+                  city: referral.referredCity || '',
+                  address: referral.referredAddress || '',
+
+                  source: 'CUSTOMER_REFERRAL',
+
+                  remarks:
+                    `Customer referral from ${
+                      referral.referrerName ||
+                      referral.customerCode ||
+                      '-'
+                    }.\n\n${referral.remarks || ''}`,
+
+                  status: LeadStatus.NEW,
+                  potential: LeadPotential.LOW,
+                  potentialPercentage: 15,
+
+                  createdBy:
+                    Number.isSafeInteger(actorId) &&
+                    actorId > 0
+                      ? actorId
+                      : undefined,
+
+                  createdByName: actorName,
+                },
+                undefined,
+                undefined,
+                manager,
+                {
+                  categoryId: category.id,
+                  entryMode: 'CRM',
+                  preserveExplicitAssignment: false,
+                },
+              );
+
+          referral.linkedLeadId = lead.id;
+          referral.status =
+            CustomerReferralStatus.LEAD_CREATED;
+
+          const saved =
+            await referralRepository.save(referral);
+
+          await manager
+            .getRepository(CustomerReferralActivity)
+            .save({
+              referralId: saved.id,
+              activityType: 'LEAD_CREATED',
+              activityTitle: 'Lead Created',
+              activityDescription:
+                `Lead #${lead.id} created from historical referral.`,
+              performedBy:
+                actorId > 0 ? actorId : undefined,
+              performedByName: actorName,
+            });
+
+          return saved;
+        },
+      );
+
+    // Notifications run only after the database
+    // transaction has committed successfully.
+    try {
+      await this.createCustomerNotification({
+        customerId: savedReferral.customerId,
+        customerCode: savedReferral.customerCode,
+        notificationType: 'CUSTOMER_REFERRAL',
+        title: 'Referral Converted to Lead',
+        message:
+          `Your referral for ${savedReferral.referredName} has been converted to a lead.`,
+        relatedEntityType: 'CUSTOMER_REFERRAL',
+        relatedEntityId: savedReferral.id,
+      });
+    } catch (error) {
+      console.error(
+        'Referral conversion notification failed',
+        {
+          referralId: savedReferral.id,
+          errorType:
+            error instanceof Error
+              ? error.name
+              : 'UnknownError',
+        },
+      );
+    }
+
+    return savedReferral;
   }
-
-  if (referral.linkedLeadId) {
-    throw new BadRequestException('Lead already created for this referral');
-  }
-
-  const lead: any = await this.leadService.create(
-    {
-      name: referral.referredName,
-      phone: referral.referredPhone,
-      city: referral.referredCity || '',
-      address: referral.referredAddress || '',
-      source: 'CUSTOMER_REFERRAL',
-      remarks: `Customer referral from ${referral.referrerName || referral.customerCode || '-'}.\n\n${referral.remarks || ''}`,
-      status: 'NEW' as any,
-      potentialPercentage: 25,
-    } as any,
-    user,
-  );
-
-  referral.linkedLeadId = lead.id;
-  referral.status = CustomerReferralStatus.LEAD_CREATED;
-
-  const savedReferral = await this.referralRepository.save(referral);
-
-  await this.addReferralActivity(
-    savedReferral.id,
-    'LEAD_CREATED',
-    'Lead Created',
-    `Lead #${lead.id} created from referral.`,
-    user,
-  );
-
-  await this.createCustomerNotification({
-    customerId: savedReferral.customerId,
-    customerCode: savedReferral.customerCode,
-    notificationType: 'CUSTOMER_REFERRAL',
-    title: 'Referral Converted to Lead',
-    message: `Your referral for ${savedReferral.referredName} has been converted to a lead.`,
-    relatedEntityType: 'CUSTOMER_REFERRAL',
-    relatedEntityId: savedReferral.id,
-  });
-
-  return savedReferral;
-}
 
 private async addReferralActivity(
   referralId: number,

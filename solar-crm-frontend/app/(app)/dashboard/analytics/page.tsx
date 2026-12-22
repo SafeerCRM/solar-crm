@@ -149,6 +149,30 @@ function isMoneyKey(key: string) {
 }
 
 export default function AnalyticsPage() {
+  const [canViewLeadCategoryAnalytics, setCanViewLeadCategoryAnalytics] =
+    useState(false);
+
+  useEffect(() => {
+    try {
+      const user = JSON.parse(
+        localStorage.getItem('user') || '{}',
+      );
+
+      const roles = Array.isArray(user.roles)
+        ? user.roles
+        : user.role
+          ? [user.role]
+          : [];
+
+      setCanViewLeadCategoryAnalytics(
+        roles.includes('OWNER'),
+      );
+    } catch {
+      setCanViewLeadCategoryAnalytics(false);
+    }
+  }, []);
+
+
   const [mode, setMode] = useState<ReportMode>('overview');
   const [department, setDepartment] = useState('TELECALLING');
   const [month, setMonth] = useState(thisMonth());
@@ -341,6 +365,16 @@ const res = await axios.get(endpoint, {
           Owner overview, department-wise reports, branch-wise performance and
           user monthly/date-range work analytics from actual CRM data.
         </p>
+
+        {canViewLeadCategoryAnalytics && (
+          <a
+            href="/dashboard/analytics/lead-categories"
+            className="mt-5 inline-block rounded-xl bg-white px-5 py-3 text-sm font-bold text-blue-900"
+          >
+            Lead Category & Manager Performance
+          </a>
+        )}
+
       </div>
 
       <div className="rounded-[2rem] bg-white p-4 shadow-lg md:p-5">

@@ -118,7 +118,7 @@ const [rewardFilter, setRewardFilter] = useState('ALL');
         return;
       }
 
-      alert('Referral submitted successfully');
+      alert('Referral submitted successfully. Our team will follow up.');
 
       setForm({
         referredName: '',

@@ -1,3 +1,20 @@
+import { randomUUID as createLeadAssignmentOperationKey } from 'crypto';
+import {
+  LeadAssignmentService,
+} from './lead-assignment.service';
+
+import {
+  LeadAssignmentType,
+} from './lead-assignment-history.entity';
+
+import { randomUUID } from 'crypto';
+
+import { LeadCategory } from './lead-category.entity';
+import { LeadCategoryManager } from './lead-category-manager.entity';
+import {
+  LeadCategoryRoutingService,
+  LeadCategoryEntryMode,
+} from './lead-category-routing.service';
 import {
   BadRequestException,
   ForbiddenException,
@@ -12,7 +29,7 @@ import {
   Repository,
   SelectQueryBuilder,
 } from 'typeorm';
-import { Lead, LeadStatus } from './lead.entity';
+import { Lead, LeadStatus, LeadPotential } from './lead.entity';
 import { LeadStorage, LeadStoragePotential } from './lead-storage.entity';
 import {
   FollowUp,
@@ -51,6 +68,8 @@ private readonly solarStoreRepository: Repository<SolarStore>,
   private readonly leadStorageRepository: Repository<LeadStorage>,
 
   private readonly dataSource: DataSource,
+  private readonly categoryRoutingService: LeadCategoryRoutingService,
+  private readonly leadAssignmentService: LeadAssignmentService,
 ) {}
 
 private normalizeLeadPhone(value: unknown): string {
@@ -63,6 +82,12 @@ async createLeadWithDuplicateProtection(
   storageId?: number,
   storageAssignedTo?: number,
   existingManager?: EntityManager,
+  categoryOptions?: {
+    categoryId?: number;
+    entryMode?: LeadCategoryEntryMode;
+    preserveExplicitAssignment?: boolean;
+    skipAutomaticAssignment?: boolean;
+  },
 ): Promise<Lead> {
   const phone = this.normalizeLeadPhone(data.phone);
 
@@ -113,14 +138,73 @@ async createLeadWithDuplicateProtection(
       );
     }
 
+    // Direct category imports must not duplicate
+    // existing unconverted Lead Storage records.
+    if (
+      categoryOptions?.entryMode === 'IMPORT' &&
+      storageId === undefined
+    ) {
+      const existingStorageLead = await manager
+        .getRepository(LeadStorage)
+        .createQueryBuilder('storage')
+        .where('storage.isConverted = false')
+        .andWhere(
+          `RIGHT(
+            REGEXP_REPLACE(
+              COALESCE(storage.phone, ''),
+              '[^0-9]',
+              '',
+              'g'
+            ),
+            10
+          ) = :phone`,
+          { phone },
+        )
+        .getOne();
+
+      if (existingStorageLead) {
+        throw new BadRequestException(
+          'Phone already exists in Lead Storage',
+        );
+      }
+    }
+
+    const preparedData =
+      await this.categoryRoutingService.prepareLead(
+        manager,
+        {
+          ...data,
+          phone,
+        },
+        categoryOptions,
+      );
+
+    if (preparedData.assignedTo != null) {
+      await this.leadAssignmentService.getEligibleTarget(
+        manager,
+        Number(preparedData.assignedTo),
+        preparedData.categoryId ?? null,
+        false,
+      );
+    }
+
     const lead = manager.getRepository(Lead).create({
-      ...data,
+      ...preparedData,
       phone,
     });
 
     const savedLead = await manager
   .getRepository(Lead)
   .save(lead);
+
+    await this.leadAssignmentService.recordInitialAssignment(
+      manager,
+      savedLead,
+      storageId !== undefined
+        ? LeadAssignmentType.STORAGE_CONVERSION
+        : LeadAssignmentType.INITIAL_ASSIGNMENT,
+    );
+
 
 if (storageId !== undefined) {
   const result = await manager
@@ -341,8 +425,15 @@ private async getAuthenticatedSolarStore(
     ];
   }
 
-  private async getAccessibleLead(id: number, user: any) {
-    const lead = await this.leadRepository.findOne({
+  private async getAccessibleLead(
+    id: number,
+    user: any,
+    transactionManager?: EntityManager,
+  ) {
+    const lead = await (
+      transactionManager?.getRepository(Lead) ??
+      this.leadRepository
+    ).findOne({
       where: { id },
     });
 
@@ -351,6 +442,20 @@ private async getAuthenticatedSolarStore(
     }
 
     const currentUserId = this.getCurrentUserId(user);
+
+    if (this.isOwner(user)) {
+      return lead;
+    }
+
+    if (this.requiresLeadCategoryAccess(user)) {
+      await this.assertLeadManagerCategoryAccess(
+        lead,
+        user,
+      );
+
+      return lead;
+    }
+
 
     if (this.isSolarStore(user)) {
   const solarStore =
@@ -418,8 +523,116 @@ private async getAuthenticatedSolarStore(
     throw new ForbiddenException('You do not have access to this lead');
   }
 
-  async create(data: Partial<Lead>, user: any) {
-    const existing = await this.leadRepository.findOne({
+  async create(
+    data: Partial<Lead>,
+    user: any,
+    internalWorkflow?: 'CUSTOMER_REFERRAL',
+  ) {
+    data = { ...data };
+
+    return this.dataSource.transaction(
+      async (manager) => {
+
+    const phone = this.normalizeLeadPhone(data.phone);
+
+    if (phone.length !== 10) {
+      throw new BadRequestException(
+        'Valid 10 digit customer phone is required',
+      );
+    }
+
+    data.phone = phone;
+
+    // Acquire phone lock before category lock.
+    await manager.query(
+      `SELECT pg_advisory_xact_lock(
+        hashtext($1),
+        hashtext($2)
+      )`,
+      ['CRM_LEAD_PHONE', phone],
+    );
+
+    const categoryRepo =
+      manager.getRepository(LeadCategory);
+
+    let selectedCategory: LeadCategory | null;
+
+    if (internalWorkflow === 'CUSTOMER_REFERRAL') {
+      selectedCategory = await categoryRepo.findOne({
+        where: { code: 'CUSTOMER_REFERENCE' },
+        lock: { mode: 'pessimistic_write' },
+      });
+    } else if (
+      data.categoryId !== undefined &&
+      data.categoryId !== null
+    ) {
+      const categoryId = data.categoryId;
+
+      if (
+        typeof categoryId !== 'number' ||
+        !Number.isSafeInteger(categoryId) ||
+        categoryId <= 0 ||
+        categoryId > 2147483647
+      ) {
+        throw new BadRequestException(
+          'Invalid lead category',
+        );
+      }
+
+      selectedCategory = await categoryRepo.findOne({
+        where: { id: categoryId },
+        lock: { mode: 'pessimistic_write' },
+      });
+    } else {
+      selectedCategory = await categoryRepo.findOne({
+        where: { code: 'SELF' },
+        lock: { mode: 'pessimistic_write' },
+      });
+    }
+
+    if (!selectedCategory || !selectedCategory.isActive) {
+      throw new BadRequestException(
+        'Selected lead category is unavailable',
+      );
+    }
+
+    if (internalWorkflow === 'CUSTOMER_REFERRAL') {
+      if (!selectedCategory.allowCrmWorkflow) {
+        throw new BadRequestException(
+          'Customer Reference workflow is disabled',
+        );
+      }
+    } else if (!selectedCategory.allowManualCreation) {
+      throw new BadRequestException(
+        'Selected category does not allow manual lead creation',
+      );
+    }
+
+    // Source and category attribution are server-controlled.
+    delete data.categoryId;
+    delete data.source;
+
+    data.source =
+      internalWorkflow === 'CUSTOMER_REFERRAL'
+        ? 'CUSTOMER_REFERRAL'
+        : selectedCategory.code;
+
+    // Prevent client-controlled Lead Manager attribution.
+    delete data.leadManagerId;
+    delete data.leadManagerName;
+    delete data.leadManagerRole;
+
+    const categoryOptions = {
+      categoryId: selectedCategory.id,
+      entryMode: (
+        internalWorkflow === 'CUSTOMER_REFERRAL'
+          ? 'CRM'
+          : 'MANUAL'
+      ) as LeadCategoryEntryMode,
+      preserveExplicitAssignment: true,
+    };
+
+    const existing = await manager.getRepository(Lead).findOne({
       where: { phone: data.phone },
     });
 
@@ -450,7 +663,7 @@ if (
     selectedUserId > 0
   ) {
     assignedSolarStore =
-      await this.solarStoreRepository.findOne({
+      await manager.getRepository(SolarStore).findOne({
         where: {
           linkedUserId: selectedUserId,
           status: SolarStoreStatus.ACTIVE,
@@ -459,6 +672,17 @@ if (
       });
   }
 }
+
+// Preserve protected Solar Store assignments.
+const protectedSolarStoreAssignment =
+  Boolean(assignedSolarStore);
+
+categoryOptions.preserveExplicitAssignment =
+  protectedSolarStoreAssignment;
+
+const automaticAssignment =
+  selectedCategory.autoAssignmentEnabled &&
+  !protectedSolarStoreAssignment;
 
 const leadRating = this.normalizeLeadRating(
   data.leadRating,
@@ -494,7 +718,10 @@ let leadData: Partial<Lead> = {
           : 15,
     };
 
-    if (
+    if (automaticAssignment) {
+  // The central routing engine selects the manager.
+  delete leadData.assignedTo;
+} else if (
   !this.isOwner(user) &&
   !this.isLeadManager(user) &&
   !this.isLeadExecutive(user) &&
@@ -504,14 +731,41 @@ let leadData: Partial<Lead> = {
     data.assignedTo || 0,
   );
 
-  if (!selectedLeadManagerId) {
+  if (
+    !selectedLeadManagerId &&
+    data.assignedTo == null
+  ) {
+    const availableManagers =
+      await this.getAssignableCategoryManagers(
+        selectedCategory.id,
+        manager,
+      );
+
+    if (availableManagers.length) {
+      throw new BadRequestException(
+        'Please select a Lead Manager',
+      );
+    }
+
+    // Preserve the lead for Owner allocation
+    // when no eligible manager is configured.
+    delete leadData.assignedTo;
+
+  } else {
+
+
+  if (
+    !Number.isSafeInteger(selectedLeadManagerId) ||
+    selectedLeadManagerId <= 0 ||
+    selectedLeadManagerId > 2147483647
+  ) {
     throw new BadRequestException(
       'Please select a Lead Manager',
     );
   }
 
   const selectedLeadManager =
-    await this.userRepository.findOne({
+    await manager.getRepository(User).findOne({
       where: {
         id: selectedLeadManagerId,
       },
@@ -537,6 +791,7 @@ let leadData: Partial<Lead> = {
     ...leadData,
     assignedTo: selectedLeadManagerId,
   };
+  }
 } else if (this.isLeadExecutive(user)) {
   leadData = {
     ...leadData,
@@ -548,7 +803,19 @@ let leadData: Partial<Lead> = {
   };
 }
 
-    return this.createLeadWithDuplicateProtection(leadData);
+    return this.createLeadWithDuplicateProtection(
+      leadData,
+      undefined,
+      undefined,
+      manager,
+      {
+        ...categoryOptions,
+        skipAutomaticAssignment:
+          protectedSolarStoreAssignment,
+      },
+    );
+      },
+    );
   }
 
   async createSolarMitraLead(
@@ -640,6 +907,107 @@ let leadData: Partial<Lead> = {
   return { count };
 }
 
+
+private async assignExistingLeadBatch(
+  manager: EntityManager,
+  leadIds: number[],
+  targetUserId: number,
+  previousUserId: number | null,
+  user: any,
+  remarks: string,
+) {
+  const ids = [...new Set(leadIds)]
+    .sort((a, b) => a - b);
+
+  if (!ids.length) {
+    return {
+      assignedCount: 0,
+      transferredFollowupCount: 0,
+      operationKey: null,
+    };
+  }
+
+  const lockedLeads = await manager
+    .getRepository(Lead)
+    .createQueryBuilder('lead')
+    .where('lead.id IN (:...ids)', { ids })
+    .orderBy('lead.id', 'ASC')
+    .setLock('pessimistic_write')
+    .getMany();
+
+  if (
+    lockedLeads.length !== ids.length ||
+    lockedLeads.some(
+      (lead) =>
+        lead.isArchived ||
+        (lead.assignedTo ?? null) !== previousUserId,
+    )
+  ) {
+    throw new BadRequestException(
+      'Lead ownership changed. Refresh and try again.',
+    );
+  }
+
+  const categoryIds = [
+    ...new Set(
+      lockedLeads.map(
+        (lead) => lead.categoryId ?? null,
+      ),
+    ),
+  ].sort(
+    (a, b) => (a ?? 0) - (b ?? 0),
+  );
+
+  // Validate all destination categories before
+  // transferring any selected lead.
+  for (const categoryId of categoryIds) {
+    await this.leadAssignmentService.getEligibleTarget(
+      manager,
+      targetUserId,
+      categoryId,
+      true,
+    );
+  }
+
+  const operationKey =
+    createLeadAssignmentOperationKey();
+
+  let assignedCount = 0;
+  let transferredFollowupCount = 0;
+
+  for (const lead of lockedLeads) {
+    const result =
+      await this.leadAssignmentService.assignLead(
+        manager,
+        lead.id,
+        targetUserId,
+        {
+          assignmentType: LeadAssignmentType.BULK,
+          actor: user,
+          operationKey,
+          remarks,
+          expectedFromUserId: previousUserId,
+          transferPendingFollowups: true,
+          requireLeadManager: true,
+        },
+      );
+
+    if (result.changed) {
+      assignedCount++;
+    }
+
+    transferredFollowupCount +=
+      result.transferredFollowupCount || 0;
+  }
+
+  return {
+    assignedCount,
+    transferredFollowupCount,
+    operationKey,
+  };
+}
+
+
 async transferLeadsBetweenManagers(
   fromUserId: number,
   toUserId: number,
@@ -651,73 +1019,119 @@ async transferLeadsBetweenManagers(
   },
 ) {
   if (!this.isOwner(user)) {
-    throw new ForbiddenException('Only owner can transfer leads');
+    throw new ForbiddenException(
+      'Only owner can transfer leads',
+    );
   }
 
-  if (!fromUserId || !toUserId) {
-    throw new BadRequestException('From and To lead managers are required');
+  fromUserId = Number(fromUserId);
+  toUserId = Number(toUserId);
+
+  if (
+    !Number.isSafeInteger(fromUserId) ||
+    !Number.isSafeInteger(toUserId) ||
+    fromUserId <= 0 ||
+    toUserId <= 0 ||
+    fromUserId > 2147483647 ||
+    toUserId > 2147483647
+  ) {
+    throw new BadRequestException(
+      'Valid From and To Lead Managers are required',
+    );
   }
 
-  if (Number(fromUserId) === Number(toUserId)) {
-    throw new BadRequestException('From and To lead manager cannot be same');
+  if (fromUserId === toUserId) {
+    throw new BadRequestException(
+      'From and To Lead Manager cannot be same',
+    );
   }
 
-  const toUser = await this.userRepository.findOne({
-    where: { id: Number(toUserId) },
-  });
+  const requestedCount = Number(count || 0);
 
-  if (!toUser) {
-    throw new NotFoundException('Target lead manager not found');
+  if (
+    !Number.isSafeInteger(requestedCount) ||
+    requestedCount < 0
+  ) {
+    throw new BadRequestException(
+      'Invalid transfer count',
+    );
   }
 
-  const qb = this.leadRepository
-    .createQueryBuilder('lead')
-    .where('lead.assignedTo = :fromUserId', { fromUserId: Number(fromUserId) })
-    .andWhere('COALESCE(lead.isArchived, false) = false')
-    .orderBy('lead.createdAt', 'DESC');
+  return this.dataSource.transaction(
+    async (manager) => {
+      const qb = manager
+        .getRepository(Lead)
+        .createQueryBuilder('lead')
+        .select(['lead.id'])
+        .where(
+          'lead.assignedTo = :fromUserId',
+          { fromUserId },
+        )
+        .andWhere(
+          'COALESCE(lead.isArchived, false) = false',
+        )
+        .orderBy('lead.createdAt', 'DESC')
+        .addOrderBy('lead.id', 'DESC');
 
-    const cityFilter = String(filters?.city || '').trim();
-const potentialPercentage = Number(filters?.potentialPercentage || 0);
+      const cityFilter =
+        String(filters?.city || '').trim();
 
-if (cityFilter) {
-  qb.andWhere(
-    `(LOWER(TRIM(lead.city)) = LOWER(TRIM(:cityExact))
-      OR LOWER(TRIM(lead.zone)) = LOWER(TRIM(:cityExact)))`,
-    { cityExact: cityFilter }
+      const potentialPercentage =
+        Number(filters?.potentialPercentage || 0);
+
+      if (cityFilter) {
+        qb.andWhere(
+          `(
+            LOWER(TRIM(lead.city)) =
+              LOWER(TRIM(:cityExact))
+            OR LOWER(TRIM(lead.zone)) =
+              LOWER(TRIM(:cityExact))
+          )`,
+          { cityExact: cityFilter },
+        );
+      }
+
+      if (potentialPercentage > 0) {
+        qb.andWhere(
+          'lead.potentialPercentage = :potentialPercentage',
+          { potentialPercentage },
+        );
+      }
+
+      if (requestedCount > 0) {
+        qb.take(requestedCount);
+      }
+
+      const leads = await qb.getMany();
+
+      if (!leads.length) {
+        throw new NotFoundException(
+          'No leads available to transfer',
+        );
+      }
+
+      const result =
+        await this.assignExistingLeadBatch(
+          manager,
+          leads.map((lead) => lead.id),
+          toUserId,
+          fromUserId,
+          user,
+          'Owner initiated Lead Manager transfer',
+        );
+
+      return {
+        message:
+          'Transferred ' +
+          result.assignedCount +
+          ' leads successfully',
+        transferredCount: result.assignedCount,
+        transferredFollowupCount:
+          result.transferredFollowupCount,
+        operationKey: result.operationKey,
+      };
+    },
   );
-}
-
-if (potentialPercentage > 0) {
-  qb.andWhere('lead.potentialPercentage = :potentialPercentage', {
-    potentialPercentage,
-  });
-}
-
-  if (count && Number(count) > 0) {
-    qb.take(Number(count));
-  }
-
-  const leadsToTransfer = await qb.getMany();
-
-  if (!leadsToTransfer.length) {
-    throw new NotFoundException('No leads available to transfer');
-  }
-
-  const ids = leadsToTransfer.map((lead) => lead.id);
-
-  const result = await this.leadRepository
-    .createQueryBuilder()
-    .update()
-    .set({
-  assignedTo: Number(toUserId),
-})
-    .where('id IN (:...ids)', { ids })
-    .execute();
-
-  return {
-    message: `Transferred ${result.affected || 0} leads successfully`,
-    transferredCount: result.affected || 0,
-  };
 }
 
 private applyLeadListSorting(
@@ -754,6 +1168,205 @@ private applyLeadListSorting(
   query.addOrderBy('lead.id', 'DESC');
 
   return query;
+}
+
+private requiresLeadCategoryAccess(
+  user: any,
+): boolean {
+  return (
+    !this.isOwner(user) &&
+    this.isLeadManager(user)
+  );
+}
+
+private applyLeadManagerCategoryVisibility(
+  query: SelectQueryBuilder<Lead>,
+  user: any,
+): void {
+  const currentUserId =
+    this.getCurrentUserId(user);
+
+  query.andWhere(
+    `(
+      lead.assignedTo = :categoryVisibilityUserId
+      OR lead.createdBy = :categoryVisibilityUserId
+    )`,
+    {
+      categoryVisibilityUserId: currentUserId,
+    },
+  );
+
+  query.andWhere(
+    `EXISTS (
+      SELECT 1
+      FROM lead_category_manager lcm
+      INNER JOIN lead_category lc
+        ON lc.id = lcm."categoryId"
+      WHERE lcm."categoryId" = lead."categoryId"
+        AND lcm."userId" = :categoryVisibilityUserId
+        AND lcm."isActive" = TRUE
+        AND lc."isActive" = TRUE
+    )`,
+    {
+      categoryVisibilityUserId: currentUserId,
+    },
+  );
+}
+
+private async assertLeadManagerCategoryAccess(
+  lead: Lead,
+  user: any,
+): Promise<void> {
+  if (!this.requiresLeadCategoryAccess(user)) {
+    return;
+  }
+
+  const currentUserId =
+    this.getCurrentUserId(user);
+
+  if (
+    lead.assignedTo !== currentUserId &&
+    lead.createdBy !== currentUserId
+  ) {
+    throw new ForbiddenException(
+      'You can only access your assigned or created leads',
+    );
+  }
+
+  if (!lead.categoryId) {
+    throw new ForbiddenException(
+      'This lead does not have an accessible category',
+    );
+  }
+
+  const mapping = await this.dataSource
+    .getRepository(LeadCategoryManager)
+    .createQueryBuilder('mapping')
+    .innerJoin(
+      LeadCategory,
+      'category',
+      'category.id = mapping.categoryId',
+    )
+    .where(
+      'mapping.categoryId = :categoryId',
+      { categoryId: lead.categoryId },
+    )
+    .andWhere(
+      'mapping.userId = :userId',
+      { userId: currentUserId },
+    )
+    .andWhere('mapping.isActive = true')
+    .andWhere('category.isActive = true')
+    .getOne();
+
+  if (!mapping) {
+    throw new ForbiddenException(
+      'You do not have access to this lead category',
+    );
+  }
+}
+
+private applyLeadRecordVisibility(
+  query: SelectQueryBuilder<Lead>,
+  user: any,
+): void {
+  // OWNER retains unrestricted record visibility.
+  if (this.isOwner(user)) {
+    return;
+  }
+
+  if (this.requiresLeadCategoryAccess(user)) {
+    this.applyLeadManagerCategoryVisibility(
+      query,
+      user,
+    );
+    return;
+  }
+
+
+
+  const currentUserId =
+  this.getCurrentUserId(user);
+
+if (this.isSolarStore(user)) {
+  query.andWhere(
+    `"lead"."solarStoreId" IN (
+      SELECT "solarStore"."id"
+      FROM "solar_store" "solarStore"
+      WHERE "solarStore"."linkedUserId" = :visibilityUserId
+        AND "solarStore"."status" = :visibilityActiveStoreStatus
+        AND "solarStore"."isHidden" = false
+    )`,
+    {
+      visibilityUserId: currentUserId,
+      visibilityActiveStoreStatus: SolarStoreStatus.ACTIVE,
+    },
+  );
+} else if (this.isTelecaller(user)) {
+    query.andWhere(
+      `(
+        lead.originTelecallerId = :visibilityUserId
+        OR lead.createdBy = :visibilityUserId
+        OR lead.assignedTo = :visibilityUserId
+      )`,
+      { visibilityUserId: currentUserId },
+    );
+  } else if (this.isLeadExecutive(user)) {
+    query.andWhere(
+      `(
+        lead.assignedTo = :visibilityAssignedTo
+        OR lead.assignedTo IS NULL
+      )`,
+      {
+        visibilityAssignedTo: currentUserId,
+      },
+    );
+  } else if (
+    this.isMeetingManager(user) ||
+    this.isProjectExecutive(user)
+  ) {
+    query.andWhere(
+      `(
+        lead.assignedTo = :visibilityUserId
+        OR lead.createdBy = :visibilityUserId
+      )`,
+      { visibilityUserId: currentUserId },
+    );
+  } else if (this.isProjectManager(user)) {
+    query.andWhere(
+      'lead.status IN (:...visibilityPipelineStatuses)',
+      {
+        visibilityPipelineStatuses:
+          this.getProjectPipelineStatuses(),
+      },
+    );
+  } else if (this.isLeadManager(user)) {
+    query.andWhere(
+      `(
+        lead.assignedTo = :visibilityUserId
+        OR lead.createdBy = :visibilityUserId
+      )`,
+      { visibilityUserId: currentUserId },
+    );
+  } else if (
+  this.isTelecallingAssistant(user)
+) {
+  query.andWhere(
+    'lead.createdBy = :visibilityUserId',
+    { visibilityUserId: currentUserId },
+  );
+} else if (
+  !this.isOwner(user) &&
+  !this.isMarketingHead(user) &&
+  !this.isTelecallingManager(user)
+) {
+  // Other authenticated roles can see only
+  // leads they personally created.
+  query.andWhere(
+    'lead.createdBy = :visibilityUserId',
+    { visibilityUserId: currentUserId },
+  );
+}
 }
 
 private buildLeadListQuery(
@@ -814,88 +1427,30 @@ private buildLeadListQuery(
     });
   }
 
-  const currentUserId =
-  this.getCurrentUserId(user);
+  this.applyLeadRecordVisibility(query, user);
 
-if (this.isSolarStore(user)) {
-  query.andWhere(
-    `"lead"."solarStoreId" IN (
-      SELECT "solarStore"."id"
-      FROM "solar_store" "solarStore"
-      WHERE "solarStore"."linkedUserId" = :currentUserId
-        AND "solarStore"."status" = :activeStoreStatus
-        AND "solarStore"."isHidden" = false
-    )`,
-    {
-      currentUserId,
-      activeStoreStatus: SolarStoreStatus.ACTIVE,
-    },
-  );
-} else if (this.isTelecaller(user)) {
-    query.andWhere(
-      `(
-        lead.originTelecallerId = :currentUserId
-        OR lead.createdBy = :currentUserId
-        OR lead.assignedTo = :currentUserId
-      )`,
-      { currentUserId },
-    );
-  } else if (this.isLeadExecutive(user)) {
-    query.andWhere(
-      `(
-        lead.assignedTo = :assignedTo
-        OR lead.assignedTo IS NULL
-      )`,
-      {
-        assignedTo: currentUserId,
-      },
-    );
-  } else if (
-    this.isMeetingManager(user) ||
-    this.isProjectExecutive(user)
+  if (
+    filters?.categoryId !== undefined &&
+    filters?.categoryId !== null &&
+    filters?.categoryId !== ''
   ) {
+    const categoryId = Number(filters.categoryId);
+
+    if (
+      !Number.isSafeInteger(categoryId) ||
+      categoryId <= 0 ||
+      categoryId > 2147483647
+    ) {
+      throw new BadRequestException(
+        'Invalid lead category filter',
+      );
+    }
+
     query.andWhere(
-      `(
-        lead.assignedTo = :currentUserId
-        OR lead.createdBy = :currentUserId
-      )`,
-      { currentUserId },
+      'lead.categoryId = :filterCategoryId',
+      { filterCategoryId: categoryId },
     );
-  } else if (this.isProjectManager(user)) {
-    query.andWhere(
-      'lead.status IN (:...statuses)',
-      {
-        statuses:
-          this.getProjectPipelineStatuses(),
-      },
-    );
-  } else if (this.isLeadManager(user)) {
-    query.andWhere(
-      `(
-        lead.assignedTo = :currentUserId
-        OR lead.createdBy = :currentUserId
-      )`,
-      { currentUserId },
-    );
-  } else if (
-  this.isTelecallingAssistant(user)
-) {
-  query.andWhere(
-    'lead.createdBy = :currentUserId',
-    { currentUserId },
-  );
-} else if (
-  !this.isOwner(user) &&
-  !this.isMarketingHead(user) &&
-  !this.isTelecallingManager(user)
-) {
-  // Other authenticated roles can see only
-  // leads they personally created.
-  query.andWhere(
-    'lead.createdBy = :currentUserId',
-    { currentUserId },
-  );
-}
+  }
 
   if (filters?.assignedTo) {
     query.andWhere(
@@ -1162,6 +1717,210 @@ async getSolarMitraOptions() {
       row.primaryPhone || null,
   }));
 }
+
+
+  async getAssignableCategoryManagers(
+    categoryId: number,
+    manager: EntityManager = this.dataSource.manager,
+  ) {
+    if (
+      !Number.isSafeInteger(categoryId) ||
+      categoryId <= 0 ||
+      categoryId > 2147483647
+    ) {
+      throw new BadRequestException(
+        'Invalid lead category',
+      );
+    }
+
+    const category = await manager
+      .getRepository(LeadCategory)
+      .findOne({
+        where: {
+          id: categoryId,
+          isActive: true,
+        },
+      });
+
+    if (!category) {
+      throw new BadRequestException(
+        'Lead category is unavailable',
+      );
+    }
+
+    const mappings = await manager
+      .getRepository(LeadCategoryManager)
+      .find({
+        where: {
+          categoryId,
+          isActive: true,
+        },
+        order: {
+          priority: 'ASC',
+          id: 'ASC',
+        },
+      });
+
+    if (!mappings.length) {
+      return [];
+    }
+
+    const users = await manager
+      .getRepository(User)
+      .find({
+        where: {
+          id: In(
+            mappings.map((mapping) => mapping.userId),
+          ),
+          isHidden: false,
+        },
+      });
+
+    const eligibleUsers = new Map(
+      users
+        .filter(
+          (user) =>
+            user.roles?.includes(
+              UserRole.LEAD_MANAGER,
+            ),
+        )
+        .map((user) => [user.id, user]),
+    );
+
+    return mappings.flatMap((mapping) => {
+      const user = eligibleUsers.get(mapping.userId);
+
+      return user
+        ? [{
+            id: user.id,
+            name: user.name,
+            servingCity: user.servingCity,
+          }]
+        : [];
+    });
+  }
+
+  async getCategoryTabs(user: any) {
+    const currentUserId =
+      this.getCurrentUserId(user);
+
+    const categoryRepo =
+      this.dataSource.getRepository(LeadCategory);
+
+    const mappingRepo =
+      this.dataSource.getRepository(LeadCategoryManager);
+
+    const categories = await categoryRepo.find({
+      order: {
+        displayOrder: 'ASC',
+        id: 'ASC',
+      },
+    });
+
+    const countQuery = this.buildLeadListQuery(
+      {},
+      user,
+    );
+
+    const countRows = await countQuery
+      .select('lead.categoryId', 'categoryId')
+      .addSelect('COUNT(DISTINCT lead.id)', 'total')
+      .groupBy('lead.categoryId')
+      .orderBy()
+      .getRawMany();
+
+    const countMap = new Map<number, number>();
+
+    let totalAccessibleLeads = 0;
+    let withoutCategoryCount = 0;
+
+    for (const row of countRows) {
+      const total = Number(row.total || 0);
+
+      totalAccessibleLeads += total;
+
+      if (row.categoryId === null ||
+          row.categoryId === undefined) {
+        withoutCategoryCount += total;
+        continue;
+      }
+
+      countMap.set(
+        Number(row.categoryId),
+        total,
+      );
+    }
+
+    const mappings = this.isLeadManager(user)
+      ? await mappingRepo.find({
+          where: {
+            userId: currentUserId,
+            isActive: true,
+          },
+        })
+      : [];
+
+    const mappedCategoryIds = new Set(
+      mappings.map(
+        (mapping) => mapping.categoryId,
+      ),
+    );
+
+    const isOwner = this.isOwner(user);
+
+    const tabs = categories
+      .filter((category) => {
+        const accessibleCount =
+          countMap.get(category.id) || 0;
+
+        if (isOwner) {
+          return (
+            category.isActive ||
+            accessibleCount > 0
+          );
+        }
+
+        if (this.requiresLeadCategoryAccess(user)) {
+          return (
+            category.isActive &&
+            mappedCategoryIds.has(category.id)
+          );
+        }
+
+        if (accessibleCount > 0) {
+          return true;
+        }
+
+        return (
+          category.isActive &&
+          mappedCategoryIds.has(category.id)
+        );
+      })
+      .map((category) => ({
+        id: category.id,
+        code: category.code,
+        name: category.name,
+        displayOrder: category.displayOrder,
+        isActive: category.isActive,
+        totalLeads:
+          countMap.get(category.id) || 0,
+        isConfiguredManager:
+          mappedCategoryIds.has(category.id),
+        allowManualCreation:
+          category.isActive &&
+          category.allowManualCreation,
+        allowManualImport:
+          isOwner &&
+          category.isActive &&
+          category.allowManualImport,
+      }));
+
+    return {
+      totalAccessibleLeads,
+      withoutCategoryCount,
+      categories: tabs,
+    };
+  }
 
   async findAll(filters: any, user: any) {
   const page = Math.max(
@@ -1533,22 +2292,110 @@ leadOwnerName:
       );
     }
 
-    return this.leadRepository.find({
-      where: { assignedTo: userId },
-      order: { createdAt: 'DESC' },
-    });
-  }
-
-  async update(id: number, data: Partial<Lead>, user: any) {
-    const lead = await this.leadRepository.findOne({
-      where: { id },
-    });
-
-    if (!lead) {
-      throw new NotFoundException('Lead not found');
+    if (
+      this.requiresLeadCategoryAccess(user) &&
+      currentUserId !== userId
+    ) {
+      throw new ForbiddenException(
+        'You can only access your own assigned lead bucket',
+      );
     }
 
-    await this.getAccessibleLead(id, user);
+    const query =
+      this.leadRepository.createQueryBuilder('lead');
+
+    query.where(
+      'lead.assignedTo = :bucketUserId',
+      { bucketUserId: userId },
+    );
+
+    this.applyLeadRecordVisibility(
+      query,
+      user,
+    );
+
+    return query
+      .orderBy('lead.createdAt', 'DESC')
+      .getMany();
+  }
+
+
+private async lockAccessibleLeadForMutation(
+  manager: EntityManager,
+  id: number,
+  user: any,
+): Promise<Lead> {
+  const lead = await manager
+    .getRepository(Lead)
+    .findOne({
+      where: { id },
+      lock: {
+        mode: 'pessimistic_write',
+      },
+    });
+
+  if (!lead) {
+    throw new NotFoundException('Lead not found');
+  }
+
+  if (lead.categoryId) {
+    await manager
+      .getRepository(LeadCategory)
+      .findOne({
+        where: {
+          id: lead.categoryId,
+        },
+        lock: {
+          mode: 'pessimistic_read',
+        },
+      });
+  }
+
+  await this.getAccessibleLead(
+    id,
+    user,
+    manager,
+  );
+
+  return lead;
+}
+
+private async claimUnassignedLead(
+  manager: EntityManager,
+  lead: Lead,
+  user: any,
+) {
+  if (lead.assignedTo != null) {
+    return;
+  }
+
+  const result =
+    await this.leadAssignmentService.assignLead(
+      manager,
+      lead.id,
+      this.getCurrentUserId(user),
+      {
+        assignmentType:
+          LeadAssignmentType.SELF_ASSIGNMENT,
+        actor: user,
+        expectedFromUserId: null,
+        transferPendingFollowups: false,
+        requireLeadManager: false,
+        remarks:
+          'Lead claimed through an existing operational workflow',
+      },
+    );
+
+  lead.assignedTo = result.lead.assignedTo;
+}
+
+async update(id: number, data: Partial<Lead>, user: any) {
+    return this.dataSource.transaction(async (manager) => {
+    const lead = await this.lockAccessibleLeadForMutation(
+      manager,
+      id,
+      user,
+    );
 
     const canManageLead =
   this.isOwner(user) ||
@@ -1568,6 +2415,41 @@ if (!canManageLead) {
     'You can track this lead, but you cannot edit it',
   );
 }
+
+// Protect record identity and historical attribution.
+delete data.id;
+delete data.createdAt;
+delete data.updatedAt;
+delete data.createdBy;
+delete data.createdByName;
+
+delete data.originTelecallerId;
+delete data.originTelecallerName;
+
+delete data.telecallerId;
+delete data.telecallerName;
+delete data.telecallerRole;
+
+delete data.telecallingAssistantId;
+delete data.telecallingAssistantName;
+delete data.telecallingAssistantRole;
+
+// Ownership changes must use dedicated assignment workflows.
+delete data.assignedTo;
+
+// Prevent relation updates through the general endpoint.
+delete data.callLogs;
+delete data.followUps;
+
+// Lead acquisition attribution is protected.
+delete data.categoryId;
+delete data.source;
+
+// Lead Manager attribution must be controlled
+// by dedicated assignment workflows.
+delete data.leadManagerId;
+delete data.leadManagerName;
+delete data.leadManagerRole;
 
 // Solar Store attribution is permanent.
 // It cannot be changed through a normal lead update.
@@ -1615,7 +2497,11 @@ const currentUserName = this.getCurrentUserName(user);
       }
 
             if (!lead.assignedTo && !isRatingOnlyUpdate) {
-        lead.assignedTo = currentUserId;
+        await this.claimUnassignedLead(
+          manager,
+          lead,
+          user,
+        );
       }
     }
 
@@ -1627,7 +2513,7 @@ const currentUserName = this.getCurrentUserName(user);
 
       const ratingUpdatedAt = new Date();
 
-      await this.leadRepository.update(id, {
+      await manager.getRepository(Lead).update(id, {
         leadRating: requestedLeadRating,
         leadRatedBy: currentUserId,
         leadRatedAt: ratingUpdatedAt,
@@ -1673,10 +2559,10 @@ const currentUserName = this.getCurrentUserName(user);
       lead.isArchived = true;
     }
 
-    const updatedLead = await this.leadRepository.save(lead);
+    const updatedLead = await manager.getRepository(Lead).save(lead);
 
         if (data.nextFollowUpDate && updatedLead.assignedTo) {
-      const followUp = this.followUpRepository.create({
+      const followUp = manager.getRepository(FollowUp).create({
         leadId: updatedLead.id,
         assignedTo: updatedLead.assignedTo,
         createdBy: currentUserId,
@@ -1689,10 +2575,11 @@ const currentUserName = this.getCurrentUserName(user);
         status: FollowUpStatus.PENDING,
       });
 
-      await this.followUpRepository.save(followUp);
+      await manager.getRepository(FollowUp).save(followUp);
     }
 
     return updatedLead;
+    });
   }
 
   async assignLead(
@@ -1706,28 +2593,6 @@ const currentUserName = this.getCurrentUserName(user);
     );
   }
 
-  const lead = await this.leadRepository.findOne({
-    where: { id },
-  });
-
-  if (!lead) {
-    throw new NotFoundException('Lead not found');
-  }
-
-  if (this.isSolarStore(user)) {
-    const solarStore =
-      await this.getAuthenticatedSolarStore(user);
-
-    if (
-      Number(lead.solarStoreId) !==
-      Number(solarStore.id)
-    ) {
-      throw new ForbiddenException(
-        'You cannot assign leads belonging to another Solar Store',
-      );
-    }
-  }
-
   if (
     !this.isOwner(user) &&
     !this.isLeadManager(user) &&
@@ -1738,52 +2603,175 @@ const currentUserName = this.getCurrentUserName(user);
     );
   }
 
+  const accessibleLead =
+    await this.getAccessibleLead(id, user);
+
   const targetUserId = Number(assignedTo);
 
   if (
-    !Number.isInteger(targetUserId) ||
-    targetUserId <= 0
+    !Number.isSafeInteger(targetUserId) ||
+    targetUserId <= 0 ||
+    targetUserId > 2147483647
   ) {
     throw new BadRequestException(
       'A valid assigned user is required',
     );
   }
 
-  const targetUser = await this.userRepository.findOne({
-    where: { id: targetUserId },
-  });
+  const operationKey = randomUUID();
 
-  if (!targetUser || targetUser.isHidden) {
-    throw new BadRequestException(
-      'Selected employee is not available',
-    );
-  }
+  return this.dataSource.transaction(
+    async (manager) => {
 
-    lead.assignedTo = targetUserId;
+      const leadRepository =
+        manager.getRepository(Lead);
 
-  // Associate an ordinary lead with the selected
-  // Solar Store without overwriting existing attribution.
-  if (this.isOwner(user) && !lead.solarStoreId) {
-    const targetStore =
-      await this.solarStoreRepository.findOne({
-        where: {
-          linkedUserId: targetUserId,
-          status: SolarStoreStatus.ACTIVE,
-          isHidden: false,
-        },
+      const lockedLead =
+        await leadRepository.findOne({
+          where: { id },
+          lock: {
+            mode: 'pessimistic_write',
+          },
+        });
+
+      if (!lockedLead) {
+        throw new NotFoundException(
+          'Lead not found',
+        );
+      }
+
+      if (
+        (lockedLead.assignedTo ?? null) !==
+          (accessibleLead.assignedTo ?? null) ||
+        lockedLead.categoryId !==
+          accessibleLead.categoryId ||
+        lockedLead.createdBy !==
+          accessibleLead.createdBy ||
+        lockedLead.solarStoreId !==
+          accessibleLead.solarStoreId
+      ) {
+        throw new BadRequestException(
+          'Lead ownership or access changed. Refresh and try again.',
+        );
+      }
+
+      // Revalidate acting manager access inside
+      // the assignment transaction.
+      if (this.requiresLeadCategoryAccess(user)) {
+
+        const actorId =
+          this.getCurrentUserId(user);
+
+        if (
+          lockedLead.assignedTo !== actorId &&
+          lockedLead.createdBy !== actorId
+        ) {
+          throw new ForbiddenException(
+            'You can only assign your accessible leads',
+          );
+        }
+
+        await this.leadAssignmentService
+          .getEligibleTarget(
+            manager,
+            actorId,
+            lockedLead.categoryId ?? null,
+            true,
+          );
+      }
+
+      if (
+        !this.isOwner(user) &&
+        this.isSolarStore(user)
+      ) {
+        if (!lockedLead.solarStoreId) {
+          throw new ForbiddenException(
+            'You cannot assign leads belonging to another Solar Store',
+          );
+        }
+
+        const store = await manager
+          .getRepository(SolarStore)
+          .findOne({
+            where: {
+              id: lockedLead.solarStoreId,
+              linkedUserId:
+                this.getCurrentUserId(user),
+              status: SolarStoreStatus.ACTIVE,
+              isHidden: false,
+            },
+          });
+
+        if (!store) {
+          throw new ForbiddenException(
+            'You cannot assign leads belonging to another Solar Store',
+          );
+        }
+      }
+
+      const result =
+        await this.leadAssignmentService.assignLead(
+          manager,
+          id,
+          targetUserId,
+          {
+            assignmentType:
+              LeadAssignmentType.MANUAL,
+
+            actor: user,
+            operationKey,
+
+            expectedFromUserId:
+              lockedLead.assignedTo ?? null,
+
+            transferPendingFollowups: true,
+          },
+        );
+
+      const lead = result.lead;
+
+      // Preserve existing Solar Store assignment
+      // functionality for Owner.
+      if (
+        this.isOwner(user) &&
+        !lead.solarStoreId
+      ) {
+        const targetStore = await manager
+          .getRepository(SolarStore)
+          .findOne({
+            where: {
+              linkedUserId: targetUserId,
+              status: SolarStoreStatus.ACTIVE,
+              isHidden: false,
+            },
+          });
+
+        if (targetStore) {
+          await leadRepository.update(
+            lead.id,
+            {
+              solarStoreId: targetStore.id,
+              solarStoreName: targetStore.name,
+            },
+          );
+
+          lead.solarStoreId = targetStore.id;
+          lead.solarStoreName = targetStore.name;
+        }
+      }
+
+      return leadRepository.findOneByOrFail({
+        id: lead.id,
       });
-
-    if (targetStore) {
-      lead.solarStoreId = targetStore.id;
-      lead.solarStoreName = targetStore.name;
-    }
-  }
-
-  return this.leadRepository.save(lead);
+    },
+  );
 }
 
   async assignBulk(
-  body: { leadIds: number[]; assignedTo: number },
+  body: {
+    leadIds: number[];
+    assignedTo: number;
+  },
   user?: any,
 ) {
   if (!user || !this.isOwner(user)) {
@@ -1791,52 +2779,169 @@ const currentUserName = this.getCurrentUserName(user);
       'Only OWNER can perform bulk lead assignment',
     );
   }
-    const leadIds = Array.isArray(body?.leadIds)
-      ? body.leadIds.map(Number).filter((id) => Number.isFinite(id) && id > 0)
-      : [];
 
-    const assignedTo = Number(body?.assignedTo);
-
-    if (!leadIds.length) {
-      throw new BadRequestException('No leads selected for bulk assignment');
-    }
-
-    if (!assignedTo || Number.isNaN(assignedTo)) {
-      throw new BadRequestException('Assigned user is required');
-    }
-
-        const targetStore =
-      await this.solarStoreRepository.findOne({
-        where: {
-          linkedUserId: assignedTo,
-          status: SolarStoreStatus.ACTIVE,
-          isHidden: false,
-        },
-      });
-
-    await this.leadRepository.update(
-      leadIds,
-      { assignedTo },
+  if (
+    !Array.isArray(body?.leadIds) ||
+    !body.leadIds.length
+  ) {
+    throw new BadRequestException(
+      'No leads selected for bulk assignment',
     );
-
-    if (targetStore) {
-      await this.leadRepository
-        .createQueryBuilder()
-        .update(Lead)
-        .set({
-          solarStoreId: targetStore.id,
-          solarStoreName: targetStore.name,
-        })
-        .where('id IN (:...leadIds)', { leadIds })
-        .andWhere('"solarStoreId" IS NULL')
-        .execute();
-    }
-
-    return {
-      message: `Assigned ${leadIds.length} leads successfully`,
-      count: leadIds.length,
-    };
   }
+
+  const leadIds = Array.from(
+    new Set(body.leadIds.map(Number)),
+  ).sort((a, b) => a - b);
+
+  if (
+    leadIds.some(
+      id =>
+        !Number.isSafeInteger(id) ||
+        id <= 0 ||
+        id > 2147483647,
+    )
+  ) {
+    throw new BadRequestException(
+      'Invalid lead IDs selected',
+    );
+  }
+
+  if (leadIds.length > 1000) {
+    throw new BadRequestException(
+      'Select a maximum of 1000 leads per bulk assignment',
+    );
+  }
+
+  const assignedTo = Number(body.assignedTo);
+
+  if (
+    !Number.isSafeInteger(assignedTo) ||
+    assignedTo <= 0 ||
+    assignedTo > 2147483647
+  ) {
+    throw new BadRequestException(
+      'A valid assigned user is required',
+    );
+  }
+
+  const operationKey = randomUUID();
+
+  return this.dataSource.transaction(
+    async (manager) => {
+
+      const leadRepository =
+        manager.getRepository(Lead);
+
+      // Lock selected leads in a consistent order.
+      const leads = await leadRepository
+        .createQueryBuilder('lead')
+        .where('lead.id IN (:...leadIds)', {
+          leadIds,
+        })
+        .orderBy('lead.id', 'ASC')
+        .setLock('pessimistic_write')
+        .getMany();
+
+      if (leads.length !== leadIds.length) {
+        throw new NotFoundException(
+          'One or more selected leads no longer exist',
+        );
+      }
+
+      // Validate each distinct category before
+      // changing any lead ownership.
+      const categoryIds = Array.from(
+        new Set(
+          leads.map(
+            lead => lead.categoryId ?? null,
+          ),
+        ),
+      ).sort(
+        (a, b) => (a ?? 0) - (b ?? 0),
+      );
+
+      for (const categoryId of categoryIds) {
+        await this.leadAssignmentService
+          .getEligibleTarget(
+            manager,
+            assignedTo,
+            categoryId,
+          );
+      }
+
+      const targetStore = await manager
+        .getRepository(SolarStore)
+        .findOne({
+          where: {
+            linkedUserId: assignedTo,
+            status: SolarStoreStatus.ACTIVE,
+            isHidden: false,
+          },
+        });
+
+      let changedCount = 0;
+      let unchangedCount = 0;
+      let transferredFollowupCount = 0;
+
+      for (const lead of leads) {
+
+        const result =
+          await this.leadAssignmentService
+            .assignLead(
+              manager,
+              lead.id,
+              assignedTo,
+              {
+                assignmentType:
+                  LeadAssignmentType.BULK,
+
+                actor: user,
+                operationKey,
+
+                expectedFromUserId:
+                  lead.assignedTo ?? null,
+
+                transferPendingFollowups: true,
+              },
+            );
+
+        if (result.changed) {
+          changedCount++;
+        } else {
+          unchangedCount++;
+        }
+
+        transferredFollowupCount +=
+          result.transferredFollowupCount;
+
+        if (
+          targetStore &&
+          !result.lead.solarStoreId
+        ) {
+          await leadRepository.update(
+            lead.id,
+            {
+              solarStoreId: targetStore.id,
+              solarStoreName: targetStore.name,
+            },
+          );
+        }
+      }
+
+      return {
+        message:
+          'Assigned ' + changedCount + ' leads successfully',
+
+        count: changedCount,
+        selectedCount: leadIds.length,
+        changedCount,
+        unchangedCount,
+        transferredFollowupCount,
+        operationKey,
+      };
+    },
+  );
+}
 
   async exportCsv(
   filters: any,
@@ -1904,14 +3009,15 @@ const currentUserName = this.getCurrentUserName(user);
   ].join('\n')}`;
 }
 
-  async importCsv(file: any, user: any) {
-  if (!file) {
-    throw new BadRequestException('File is required');
-  }
-
-  if (!this.isOwner(user)) {
-    throw new ForbiddenException('Only owner can import leads to storage');
-  }
+    private async parseLeadImportFile(
+    file: any,
+    directImport = false,
+  ) {
+    if (!file || !file.buffer) {
+      throw new BadRequestException(
+        'File is required',
+      );
+    }
 
   const fileName = String(file.originalname || '').toLowerCase();
 
@@ -1928,7 +3034,49 @@ const currentUserName = this.getCurrentUserName(user);
     .slice(-10);
 };
 
-  if (fileName.endsWith('.xlsx') || fileName.endsWith('.xls')) {
+  if (directImport) {
+    const XLSX = await import('xlsx');
+
+    const workbook = fileName.endsWith('.csv')
+      ? XLSX.read(
+          file.buffer.toString('utf-8').replace(/^\\uFEFF/, ''),
+          {
+            type: 'string',
+            raw: true,
+            FS: ',',
+          },
+        )
+      : XLSX.read(file.buffer, {
+          type: 'buffer',
+        });
+
+    for (const sheetName of workbook.SheetNames) {
+      const sheet = workbook.Sheets[sheetName];
+
+      if (!sheet) continue;
+
+      const rawRows = XLSX.utils.sheet_to_json(sheet, {
+        defval: '',
+        raw: true,
+      }) as Record<string, any>[];
+
+      for (const rawRow of rawRows) {
+        const normalizedRow: Record<string, any> = {};
+
+        for (const key of Object.keys(rawRow)) {
+          normalizedRow[normalizeHeader(key)] = rawRow[key];
+        }
+
+        normalizedRow.__importSheetName =
+          fileName.endsWith('.csv') ? 'CSV' : sheetName;
+
+        normalizedRow.__importRowNumber =
+          Number(rawRow.__rowNum__) + 1;
+
+        rows.push(normalizedRow);
+      }
+    }
+  } else if (fileName.endsWith('.xlsx') || fileName.endsWith('.xls')) {
   const XLSX = await import('xlsx');
 
   const workbook = XLSX.read(file.buffer, { type: 'buffer' });
@@ -2054,10 +3202,6 @@ const currentUserName = this.getCurrentUserName(user);
     return LeadStoragePotential.LOW;
   };
 
-  let importedCount = 0;
-  let skippedCount = 0;
-  let duplicateCount = 0;
-
   const parsedRows = rows.map((row) => {
     const name = getValue(row, [
       'name',
@@ -2106,6 +3250,9 @@ const phone = normalizePhone(rawPhone);
 ]);
 
     return {
+      rawPhone,
+      importSheetName: row.__importSheetName as string | undefined,
+      importRowNumber: row.__importRowNumber as number | undefined,
       name,
       phone,
       alternatePhone,
@@ -2120,6 +3267,26 @@ const phone = normalizePhone(rawPhone);
       leadPotential: normalizePotential(leadPotential),
     };
   });
+
+
+    return parsedRows;
+  }
+
+async importCsv(file: any, user: any) {
+  if (!file) {
+    throw new BadRequestException('File is required');
+  }
+
+  if (!this.isOwner(user)) {
+    throw new ForbiddenException('Only owner can import leads to storage');
+  }
+
+  const parsedRows =
+    await this.parseLeadImportFile(file);
+
+  let importedCount = 0;
+  let skippedCount = 0;
+  let duplicateCount = 0;
 
   const validRows = parsedRows.filter((row) => {
     if (!row.name || !row.phone) {
@@ -2222,7 +3389,324 @@ const phone = normalizePhone(rawPhone);
   };
 }
 
-    async getHotLeads(user: any) {
+    async importCategoryLeads(
+    file: any,
+    categoryId: number,
+    user: any,
+  ) {
+    if (!this.isOwner(user)) {
+      throw new ForbiddenException(
+        'Only Owner can import category leads',
+      );
+    }
+
+    if (
+      !Number.isSafeInteger(categoryId) ||
+      categoryId <= 0 ||
+      categoryId > 2147483647
+    ) {
+      throw new BadRequestException(
+        'Invalid lead category',
+      );
+    }
+
+    if (!file || !file.buffer) {
+      throw new BadRequestException(
+        'File is required',
+      );
+    }
+
+    const fileName = String(
+      file.originalname || '',
+    ).toLowerCase();
+
+    if (!/\.(csv|xls|xlsx)$/.test(fileName)) {
+      throw new BadRequestException(
+        'Only CSV, XLS and XLSX files are supported',
+      );
+    }
+
+    const category = await this.dataSource
+      .getRepository(LeadCategory)
+      .findOne({
+        where: {
+          id: categoryId,
+        },
+      });
+
+    if (
+      !category ||
+      !category.isActive ||
+      !category.allowManualImport
+    ) {
+      throw new BadRequestException(
+        'Selected category does not allow manual import',
+      );
+    }
+
+    const rows =
+      await this.parseLeadImportFile(file, true);
+
+    // Initial synchronous import safety limit.
+    if (rows.length > 2000) {
+      throw new BadRequestException(
+        'Maximum 2000 rows allowed per direct import',
+      );
+    }
+
+    const currentUserId =
+      this.getCurrentUserId(user);
+
+    const currentUserName =
+      this.getCurrentUserName(user);
+
+    const seenPhones = new Set<string>();
+
+    const rejectedRows: {
+      rowNumber: number;
+      sheetName: string;
+      phone: string;
+      reason: string;
+    }[] = [];
+
+    let importedCount = 0;
+    let duplicateCount = 0;
+    let invalidCount = 0;
+    let assignedCount = 0;
+    let unassignedCount = 0;
+    let failedCount = 0;
+    let processedCount = 0;
+    let stoppedEarly = false;
+
+    for (
+      let index = 0;
+      index < rows.length;
+      index++
+    ) {
+      const row = rows[index];
+
+      const rowNumber =
+        Number.isSafeInteger(row.importRowNumber)
+          ? row.importRowNumber!
+          : index + 2;
+
+      const sheetName =
+        row.importSheetName || 'Unknown';
+
+      const phone =
+        this.normalizeLeadPhone(row.phone);
+
+      const name =
+        String(row.name || '').trim() ||
+        (
+          category.code === 'IVR'
+            ? 'IVR Customer'
+            : ''
+        );
+
+      processedCount++;
+
+      const rawPhone = String(row.rawPhone || '').trim();
+
+      const phoneDigits = rawPhone.replace(/\D/g, '');
+
+      const validPhoneFormat =
+        /^\+?[0-9\s()-]+$/.test(rawPhone) &&
+        (
+          phoneDigits.length === 10 ||
+          (
+            phoneDigits.length === 12 &&
+            phoneDigits.startsWith('91')
+          ) ||
+          (
+            phoneDigits.length === 11 &&
+            phoneDigits.startsWith('0')
+          )
+        );
+
+      if (!validPhoneFormat || phone.length !== 10 || !name) {
+        invalidCount++;
+
+        rejectedRows.push({
+          rowNumber,
+          sheetName,
+          phone,
+          reason:
+            !validPhoneFormat || phone.length !== 10
+              ? 'Invalid customer phone'
+              : 'Customer name is required',
+        });
+
+        continue;
+      }
+
+      if (seenPhones.has(phone)) {
+        duplicateCount++;
+
+        rejectedRows.push({
+          rowNumber,
+          sheetName,
+          phone,
+          reason: 'Duplicate phone within file',
+        });
+
+        continue;
+      }
+
+      seenPhones.add(phone);
+
+      try {
+        const potential =
+          row.leadPotential === 'HIGH'
+            ? LeadPotential.HIGH
+            : row.leadPotential === 'MEDIUM'
+              ? LeadPotential.MEDIUM
+              : LeadPotential.LOW;
+
+        const savedLead =
+          await this.createLeadWithDuplicateProtection(
+            {
+              name,
+              phone,
+              alternatePhone:
+                row.alternatePhone || undefined,
+              email: row.email || undefined,
+              city: row.city || undefined,
+              state: row.state || undefined,
+              zone: row.zone || undefined,
+              region: row.region || undefined,
+              address: row.address || undefined,
+              remarks: row.remarks || undefined,
+
+              source: category.code,
+
+              potential,
+              potentialPercentage:
+                potential === LeadPotential.HIGH
+                  ? 75
+                  : potential === LeadPotential.MEDIUM
+                    ? 50
+                    : 15,
+
+              status: LeadStatus.NEW,
+              createdBy: currentUserId,
+              createdByName: currentUserName,
+            },
+            undefined,
+            undefined,
+            undefined,
+            {
+              categoryId: category.id,
+              entryMode: 'IMPORT',
+              preserveExplicitAssignment: false,
+            },
+          );
+
+        importedCount++;
+
+        if (savedLead.assignedTo) {
+          assignedCount++;
+        } else {
+          unassignedCount++;
+        }
+      } catch (error) {
+        if (
+          error instanceof BadRequestException &&
+          error.message ===
+            'Lead with this number already exists.'
+        ) {
+          duplicateCount++;
+
+          rejectedRows.push({
+            rowNumber,
+          sheetName,
+            phone,
+            reason: 'Lead already exists in CRM',
+          });
+
+          continue;
+        }
+
+        if (
+          error instanceof BadRequestException &&
+          error.message ===
+            'Phone already exists in Lead Storage'
+        ) {
+          duplicateCount++;
+
+          rejectedRows.push({
+            rowNumber,
+            sheetName,
+            phone,
+            reason: 'Phone already exists in Lead Storage',
+          });
+
+          continue;
+        }
+
+        // Stop on unexpected errors rather than
+        // silently treating them as duplicates.
+        failedCount++;
+        stoppedEarly = true;
+
+        rejectedRows.push({
+          rowNumber,
+          sheetName,
+          phone,
+          reason:
+            error instanceof BadRequestException
+              ? error.message
+              : 'Import interrupted by a server error',
+        });
+
+        console.error(
+          'Direct category import interrupted',
+          {
+            categoryId: category.id,
+            rowNumber,
+            errorType:
+              error instanceof Error
+                ? error.name
+                : 'UnknownError',
+          },
+        );
+
+        break;
+      }
+    }
+
+    return {
+      message: stoppedEarly
+        ? 'Import partially completed'
+        : 'Category lead import completed',
+
+      categoryId: category.id,
+      categoryCode: category.code,
+      categoryName: category.name,
+
+      totalRows: rows.length,
+      processedCount,
+      importedCount,
+      duplicateCount,
+      invalidCount,
+      failedCount,
+      assignedCount,
+      unassignedCount,
+
+      skippedCount:
+        duplicateCount +
+        invalidCount +
+        failedCount,
+
+      unprocessedCount:
+        rows.length - processedCount,
+
+      stoppedEarly,
+      rejectedRows,
+    };
+  }
+
+  async getHotLeads(user: any) {
     if (!this.canModifyLeadAsOperationalUser(user)) {
       throw new ForbiddenException(
         'Hot Leads is not available for tracking-only users',
@@ -2235,30 +3719,17 @@ const phone = normalizePhone(rawPhone);
       statuses: [LeadStatus.INTERESTED, LeadStatus.CONTACTED],
     });
 
-    const currentUserId = this.getCurrentUserId(user);
+    this.applyLeadRecordVisibility(query, user);
 
-    if (this.isTelecaller(user) || this.isLeadExecutive(user)) {
-      query.andWhere(
-        '(lead.assignedTo = :assignedTo OR lead.assignedTo IS NULL)',
-        {
-          assignedTo: currentUserId,
-        },
-      );
-    } else if (this.isMeetingManager(user) || this.isProjectExecutive(user)) {
-      query.andWhere(
-        '(lead.assignedTo = :currentUserId OR lead.createdBy = :currentUserId)',
-        { currentUserId },
-      );
-    } else if (this.isProjectManager(user)) {
-      query.andWhere('lead.status IN (:...projectStatuses)', {
-        projectStatuses: this.getProjectPipelineStatuses(),
-      });
-    }
+    query.andWhere('COALESCE(lead.isArchived, false) = false');
 
     return query.orderBy('lead.updatedAt', 'DESC').take(10).getMany();
   }
 
-    async getLeadsForAutoCall(user: any) {
+    async getLeadsForAutoCall(
+  user: any,
+  categoryId?: string,
+) {
   if (!this.canModifyLeadAsOperationalUser(user)) {
     throw new ForbiddenException(
       'Auto-calling is not available for tracking-only users',
@@ -2270,6 +3741,38 @@ const phone = normalizePhone(rawPhone);
   const qb = this.leadRepository.createQueryBuilder('lead');
 
   qb.where('COALESCE(lead.isArchived, false) = false');
+
+  // Enforce shared lead record visibility in addition
+  // to the existing Auto Call eligibility rules.
+  this.applyLeadRecordVisibility(qb, user);
+
+  if (
+    categoryId !== undefined &&
+    categoryId !== null &&
+    categoryId !== ''
+  ) {
+    const selectedCategoryId = Number(categoryId);
+
+    if (
+      !Number.isSafeInteger(selectedCategoryId) ||
+      selectedCategoryId <= 0 ||
+      selectedCategoryId > 2147483647
+    ) {
+      throw new BadRequestException(
+        'Invalid AutoCall category',
+      );
+    }
+
+    qb.andWhere(
+      'lead.categoryId = :autoCallCategoryId',
+      {
+        autoCallCategoryId: selectedCategoryId,
+      },
+    );
+  }
+
+
+
 
   // ✅ Respect role visibility
   if (this.isTelecaller(user) || this.isLeadExecutive(user)) {
@@ -2308,6 +3811,7 @@ const phone = normalizePhone(rawPhone);
   return qb.take(300).getMany();
 }
 
+
 async assignLeadsByCount(
   assignCount: number,
   assignedTo: number,
@@ -2319,53 +3823,115 @@ async assignLeadsByCount(
     );
   }
 
-  if (!assignCount || assignCount <= 0) {
-    throw new BadRequestException('Invalid assign count');
+  assignCount = Number(assignCount);
+  assignedTo = Number(assignedTo);
+
+  if (
+    !Number.isSafeInteger(assignCount) ||
+    assignCount <= 0
+  ) {
+    throw new BadRequestException(
+      'Invalid assign count',
+    );
   }
 
-  if (!assignedTo) {
-    throw new BadRequestException('Lead manager is required');
+  if (
+    !Number.isSafeInteger(assignedTo) ||
+    assignedTo <= 0 ||
+    assignedTo > 2147483647
+  ) {
+    throw new BadRequestException(
+      'Valid Lead Manager is required',
+    );
   }
 
-  const manager = await this.userRepository.findOne({
-    where: { id: assignedTo },
-  });
+  return this.dataSource.transaction(
+    async (manager) => {
+      const target = await manager
+        .getRepository(User)
+        .findOne({
+          where: {
+            id: assignedTo,
+            isHidden: false,
+          },
+        });
 
-  if (!manager) {
-    throw new NotFoundException('Lead manager not found');
-  }
+      if (
+        !target ||
+        !target.roles?.includes(
+          UserRole.LEAD_MANAGER,
+        )
+      ) {
+        throw new BadRequestException(
+          'Selected user must be an active Lead Manager',
+        );
+      }
 
-  if (!manager.roles?.includes(UserRole.LEAD_MANAGER)) {
-    throw new BadRequestException('User must be a lead manager');
-  }
+      const qb = manager
+        .getRepository(Lead)
+        .createQueryBuilder('lead')
+        .select(['lead.id'])
+        .where(
+          'COALESCE(lead.isArchived, false) = false',
+        )
+        .andWhere('lead.assignedTo IS NULL');
 
-  const qb = this.leadRepository.createQueryBuilder('lead');
+      if (
+        !target.roles?.includes(UserRole.OWNER)
+      ) {
+        qb.andWhere(
+          `EXISTS (
+            SELECT 1
+            FROM lead_category_manager mapping
+            INNER JOIN lead_category category
+              ON category.id = mapping."categoryId"
+            WHERE mapping."categoryId" = lead."categoryId"
+              AND mapping."userId" = :targetId
+              AND mapping."isActive" = true
+              AND category."isActive" = true
+          )`,
+          { targetId: assignedTo },
+        );
+      }
 
-  qb.where('COALESCE(lead.isArchived, false) = false');
-  qb.andWhere('lead.assignedTo IS NULL');
+      qb.orderBy('lead.createdAt', 'ASC')
+        .addOrderBy('lead.id', 'ASC')
+        .take(Math.min(assignCount, 1000));
 
-  qb.orderBy('lead.createdAt', 'ASC');
-  qb.take(Math.min(assignCount, 1000));
+      const leads = await qb.getMany();
 
-  const leads = await qb.getMany();
+      if (!leads.length) {
+        return {
+          message:
+            'No eligible unassigned leads available in the selected manager categories',
+          assignedCount: 0,
+          assignedTo,
+        };
+      }
 
-  if (!leads.length) {
-    return { message: 'No unassigned leads available' };
-  }
+      const result =
+        await this.assignExistingLeadBatch(
+          manager,
+          leads.map((lead) => lead.id),
+          assignedTo,
+          null,
+          user,
+          'Owner assigned unassigned leads by count',
+        );
 
-  const ids = leads.map((l) => l.id);
-
-  await this.leadRepository
-    .createQueryBuilder()
-    .update()
-    .set({ assignedTo })
-    .whereInIds(ids)
-    .execute();
-
-  return {
-    message: `Assigned ${ids.length} leads successfully`,
-    assignedTo,
-  };
+      return {
+        message:
+          'Assigned ' +
+          result.assignedCount +
+          ' leads successfully',
+        assignedCount: result.assignedCount,
+        assignedTo,
+        transferredFollowupCount:
+          result.transferredFollowupCount,
+        operationKey: result.operationKey,
+      };
+    },
+  );
 }
 
 async assignStorageLeadsByCount(
@@ -2499,7 +4065,12 @@ createdCount++;
     },
     user: any,
   ) {
-    const lead = await this.getAccessibleLead(id, user);
+    return this.dataSource.transaction(async (manager) => {
+    const lead = await this.lockAccessibleLeadForMutation(
+      manager,
+      id,
+      user,
+    );
 
     if (!this.canModifyLeadAsOperationalUser(user)) {
       throw new ForbiddenException(
@@ -2518,7 +4089,7 @@ createdCount++;
       ? new Date(body.nextFollowUpDate)
       : undefined;
 
-    const callLog = this.callLogRepository.create({
+    const callLog = manager.getRepository(CallLog).create({
       leadId: lead.id,
       telecallerId: currentUserId,
       callStatus,
@@ -2531,7 +4102,7 @@ createdCount++;
       receiverNumber: lead.phone || undefined,
     });
 
-    await this.callLogRepository.save(callLog);
+    await manager.getRepository(CallLog).save(callLog);
 
     if (callStatus === 'INTERESTED') {
       lead.status = LeadStatus.INTERESTED;
@@ -2565,13 +4136,17 @@ createdCount++;
     }
 
     if (!lead.assignedTo) {
-      lead.assignedTo = currentUserId;
+      await this.claimUnassignedLead(
+          manager,
+          lead,
+          user,
+        );
     }
 
-    await this.leadRepository.save(lead);
+    await manager.getRepository(Lead).save(lead);
 
     if (nextFollowUpDate && lead.assignedTo) {
-      const followUp = this.followUpRepository.create({
+      const followUp = manager.getRepository(FollowUp).create({
         leadId: lead.id,
         assignedTo: lead.assignedTo,
         createdBy: currentUserId,
@@ -2595,16 +4170,22 @@ createdCount++;
         status: FollowUpStatus.PENDING,
       });
 
-      await this.followUpRepository.save(followUp);
+      await manager.getRepository(FollowUp).save(followUp);
     }
 
     return {
       message: 'Lead quick call saved successfully',
     };
+    });
   }
 
     async archiveLead(id: number, user: any) {
-    const lead = await this.getAccessibleLead(id, user);
+    return this.dataSource.transaction(async (manager) => {
+    const lead = await this.lockAccessibleLeadForMutation(
+      manager,
+      id,
+      user,
+    );
 
     if (!this.isOwner(user) && !this.isLeadManager(user)) {
       throw new ForbiddenException('Not allowed to archive lead');
@@ -2612,39 +4193,28 @@ createdCount++;
 
     lead.isArchived = true;
 
-    await this.leadRepository.save(lead);
+    await manager.getRepository(Lead).save(lead);
 
     return { message: 'Lead archived successfully' };
+    });
   }
 async getArchivedLeads(user: any) {
-  const currentUserId = this.getCurrentUserId(user);
-
   const query = this.leadRepository
     .createQueryBuilder('lead')
     .where('COALESCE(lead.isArchived, false) = true');
 
-  if (this.isSolarStore(user)) {
-  const solarStore =
-    await this.getAuthenticatedSolarStore(user);
-
-  query.andWhere(
-    'lead.solarStoreId = :solarStoreId',
-    {
-      solarStoreId: solarStore.id,
-    },
-  );
-} else if (this.isLeadManager(user)) {
-  query.andWhere(
-    '(lead.assignedTo = :currentUserId OR lead.createdBy = :currentUserId)',
-    { currentUserId },
-  );
-}
+  this.applyLeadRecordVisibility(query, user);
 
   return query.orderBy('lead.createdAt', 'DESC').getMany();
 }
 
 async restoreLead(id: number, user: any) {
-  const lead = await this.getAccessibleLead(id, user);
+  return this.dataSource.transaction(async (manager) => {
+    const lead = await this.lockAccessibleLeadForMutation(
+      manager,
+      id,
+      user,
+    );
 
   if (!this.isOwner(user) && !this.isLeadManager(user)) {
     throw new ForbiddenException('Not allowed to restore lead');
@@ -2652,10 +4222,11 @@ async restoreLead(id: number, user: any) {
 
   lead.isArchived = false;
 
-  await this.leadRepository.save(lead);
+  await manager.getRepository(Lead).save(lead);
 
   return { message: 'Lead restored successfully' };
-}
+  });
+  }
 
 async getLeadStorage(query: any) {
   const page = Math.max(Number(query?.page || 1), 1);

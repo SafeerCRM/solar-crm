@@ -3,6 +3,13 @@
 import Link from 'next/link';
 import { FormEvent, useEffect, useState } from 'react';
 
+type ManualLeadCategory = {
+  id: number;
+  code: string;
+  name: string;
+  autoAssignmentEnabled: boolean;
+};
+
 export default function CreateLeadPage() {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -15,15 +22,51 @@ export default function CreateLeadPage() {
 const [leadRating, setLeadRating] = useState('');
 const [leadManagers, setLeadManagers] = useState<any[]>([]);
 const [assignedTo, setAssignedTo] = useState('');
+
+const [loadingManagers, setLoadingManagers] =
+  useState(false);
+
+const [managerError, setManagerError] =
+  useState('');
+
+const [
+  loadedManagerCategoryId,
+  setLoadedManagerCategoryId,
+] = useState('');
+
+
+
+const [manualCategories, setManualCategories] =
+  useState<ManualLeadCategory[]>([]);
+
+const [categoryId, setCategoryId] = useState('');
+
+const [loadingCategories, setLoadingCategories] =
+  useState(true);
+
+const [categoryError, setCategoryError] =
+  useState('');
+
+const selectedCategory = manualCategories.find(
+  (category) => String(category.id) === categoryId,
+);
+
+const automaticAssignment =
+  selectedCategory?.autoAssignmentEnabled === true;
+
+
 const [message, setMessage] = useState('');
 const [loading, setLoading] = useState(false);
 
-const fetchLeadManagers = async () => {
+const fetchManualCategories = async () => {
   try {
+    setLoadingCategories(true);
+    setCategoryError('');
+
     const token = localStorage.getItem('token');
 
     const res = await fetch(
-      `${process.env.NEXT_PUBLIC_API_BASE_URL}/users/lead-managers`,
+      `${process.env.NEXT_PUBLIC_API_BASE_URL}/lead-category-options/manual`,
       {
         headers: {
           Authorization: `Bearer ${token}`,
@@ -31,19 +74,128 @@ const fetchLeadManagers = async () => {
       },
     );
 
+    if (!res.ok) {
+      throw new Error('Failed to load categories');
+    }
+
     const data = await res.json();
-    setLeadManagers(Array.isArray(data) ? data : []);
-  } catch (err) {
-    console.error('Failed to load lead managers', err);
+
+    setManualCategories(
+      Array.isArray(data) ? data : [],
+    );
+  } catch {
+    setManualCategories([]);
+    setCategoryError(
+      'Unable to load lead categories. Please try again.',
+    );
+  } finally {
+    setLoadingCategories(false);
   }
 };
 
 useEffect(() => {
-  fetchLeadManagers();
+  fetchManualCategories();
 }, []);
+
+const managerOptionsReady =
+  automaticAssignment ||
+  (
+    loadedManagerCategoryId === categoryId &&
+    !loadingManagers &&
+    !managerError
+  );
+
+useEffect(() => {
+  let cancelled = false;
+
+  setAssignedTo('');
+  setLeadManagers([]);
+  setManagerError('');
+  setLoadedManagerCategoryId('');
+
+  if (!categoryId || automaticAssignment) {
+    setLoadingManagers(false);
+    return;
+  }
+
+  setLoadingManagers(true);
+
+  const loadManagers = async () => {
+    try {
+      const token = localStorage.getItem('token');
+
+      const res = await fetch(
+        `${process.env.NEXT_PUBLIC_API_BASE_URL}/lead-category-options/${categoryId}/managers`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        },
+      );
+
+      if (!res.ok) {
+        throw new Error(
+          'Unable to load category managers',
+        );
+      }
+
+      const data = await res.json();
+
+      if (cancelled) return;
+
+      setLeadManagers(
+        Array.isArray(data) ? data : [],
+      );
+
+      setLoadedManagerCategoryId(categoryId);
+
+    } catch {
+      if (!cancelled) {
+        setManagerError(
+          'Unable to load managers for this category. Reselect the category or refresh the page.',
+        );
+      }
+    } finally {
+      if (!cancelled) {
+        setLoadingManagers(false);
+      }
+    }
+  };
+
+  void loadManagers();
+
+  return () => {
+    cancelled = true;
+  };
+}, [categoryId, automaticAssignment]);
+
+
+
 
   const handleCreateLead = async (e: FormEvent) => {
     e.preventDefault();
+
+    if (!selectedCategory) {
+      setMessage('Please select a lead category.');
+      return;
+    }
+
+    if (!managerOptionsReady) {
+      setMessage(
+        'Please wait until category manager options are loaded.',
+      );
+      return;
+    }
+
+    if (
+      !automaticAssignment &&
+      leadManagers.length > 0 &&
+      !assignedTo
+    ) {
+      setMessage('Please select a Lead Manager.');
+      return;
+    }
+
     setLoading(true);
     setMessage('');
 
@@ -66,7 +218,12 @@ useEffect(() => {
   electricityBill: electricityBill ? Number(electricityBill) : undefined,
     potential,
   leadRating: leadRating ? Number(leadRating) : null,
-  assignedTo: assignedTo ? Number(assignedTo) : undefined,
+  categoryId: Number(categoryId),
+
+  assignedTo:
+    !automaticAssignment && assignedTo
+      ? Number(assignedTo)
+      : undefined,
 }),
       });
 
@@ -181,26 +338,112 @@ useEffect(() => {
             />
           </div>
 
-          {/* ASSIGN TO LEAD MANAGER */}
-<div>
-  <label className="mb-2 block text-sm font-medium text-gray-700">
-    Assign to Lead Manager
-  </label>
 
-  <select
-  value={assignedTo}
-  onChange={(e) => setAssignedTo(e.target.value)}
-  className="w-full rounded-xl border px-4 py-3"
-  required
->
-    <option value="">Select Lead Manager</option>
-    {leadManagers.map((u) => (
-      <option key={u.id} value={u.id}>
-        {u.name}
-      </option>
-    ))}
-  </select>
-</div>
+          {/* LEAD CATEGORY */}
+          <div>
+            <label className="mb-2 block text-sm font-medium text-gray-700">
+              Lead Category
+            </label>
+
+            <select
+              value={categoryId}
+              onChange={(e) => {
+                setCategoryId(e.target.value);
+                setAssignedTo('');
+              }}
+              disabled={loadingCategories}
+              required
+              className="w-full rounded-xl border bg-white px-4 py-3"
+            >
+              <option value="">
+                {loadingCategories
+                  ? 'Loading categories...'
+                  : 'Select Lead Category'}
+              </option>
+
+              {manualCategories.map((category) => (
+                <option
+                  key={category.id}
+                  value={category.id}
+                >
+                  {category.name}
+                </option>
+              ))}
+            </select>
+
+            {categoryError && (
+              <div className="mt-2 text-sm text-red-600">
+                {categoryError}
+
+                <button
+                  type="button"
+                  onClick={fetchManualCategories}
+                  className="ml-2 font-semibold underline"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+          </div>
+
+          {selectedCategory && (
+            automaticAssignment ? (
+              <div className="rounded-xl border border-green-200 bg-green-50 p-4">
+                <p className="text-sm font-semibold text-green-800">
+                  Automatic Lead Manager Assignment
+                </p>
+
+                <p className="mt-1 text-sm text-green-700">
+                  CRM will assign this lead according to the
+                  category manager settings.
+                </p>
+              </div>
+            ) : (
+              <div>
+                <label className="mb-2 block text-sm font-medium text-gray-700">
+                  Assign to Lead Manager
+                </label>
+
+                <select
+                  value={assignedTo}
+                  onChange={(e) => setAssignedTo(e.target.value)}
+                  className="w-full rounded-xl border px-4 py-3"
+                  required={leadManagers.length > 0}
+                  disabled={!managerOptionsReady}
+                >
+                  <option value="">
+                    {loadingManagers
+                      ? 'Loading category managers...'
+                      : leadManagers.length
+                        ? 'Select Lead Manager'
+                        : 'No configured Lead Managers'}
+                  </option>
+
+                  {leadManagers.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name}
+                    </option>
+                  ))}
+                </select>
+
+                {managerError && (
+                  <p className="mt-2 text-xs text-red-600">
+                    {managerError}
+                  </p>
+                )}
+
+                {managerOptionsReady &&
+                  !leadManagers.length && (
+                    <p className="mt-2 text-xs text-amber-700">
+                      No Lead Managers are configured for this
+                      category. CRM will follow the existing
+                      assignment rules.
+                    </p>
+                  )}
+
+              </div>
+            )
+          )}
 
           {/* STATUS */}
           <div>
@@ -303,7 +546,7 @@ useEffect(() => {
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || loadingCategories || !selectedCategory || !managerOptionsReady}
             className="rounded-xl bg-blue-600 px-6 py-3 text-white"
           >
             {loading ? 'Creating...' : 'Create Lead'}

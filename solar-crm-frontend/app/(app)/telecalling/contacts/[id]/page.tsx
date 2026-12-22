@@ -103,6 +103,31 @@ export default function TelecallingContactDetailPage() {
     );
  const [leadManagers, setLeadManagers] = useState<User[]>([]);
 const [selectedLeadManagerId, setSelectedLeadManagerId] = useState('');
+
+const [
+  telecallingCategoryOptions,
+  setTelecallingCategoryOptions,
+] = useState<{
+  id: number;
+  isActive: boolean;
+  autoAssignmentEnabled: boolean;
+} | null>(null);
+
+const [
+  loadingTelecallingCategory,
+  setLoadingTelecallingCategory,
+] = useState(false);
+
+const [
+  telecallingCategoryError,
+  setTelecallingCategoryError,
+] = useState('');
+
+const automaticTelecallingAssignment =
+  telecallingCategoryOptions?.autoAssignmentEnabled === true &&
+  telecallingCategoryOptions?.isActive === true;
+
+
 const [leadRating, setLeadRating] = useState('');
 const [meetingRating, setMeetingRating] = useState('');
 const [meetingAppointmentDate, setMeetingAppointmentDate] =
@@ -259,17 +284,55 @@ useEffect(() => {
 
 const fetchLeadManagers = async () => {
   try {
-    const res = await axios.get(
-      `${backendUrl}/users/lead-managers`,
+    setLoadingTelecallingCategory(true);
+    setTelecallingCategoryError('');
+    setSelectedLeadManagerId('');
+    setLeadManagers([]);
+    setTelecallingCategoryOptions(null);
+
+    const categoryResponse = await axios.get(
+      `${backendUrl}/lead-category-options/telecalling`,
       {
         headers: getAuthHeaders(),
       },
     );
 
-    setLeadManagers(Array.isArray(res.data) ? res.data : []);
-  } catch (error: any) {
-    console.error(error);
+    const category = categoryResponse.data;
+
+    if (!category?.id || !category.isActive) {
+      setTelecallingCategoryError(
+        'Telecalling Leads category is unavailable.',
+      );
+      return;
+    }
+
+    setTelecallingCategoryOptions(category);
+
+    if (category.autoAssignmentEnabled) {
+      return;
+    }
+
+    const res = await axios.get(
+      `${backendUrl}/lead-category-options/${category.id}/managers`,
+      {
+        headers: getAuthHeaders(),
+      },
+    );
+
+    setLeadManagers(
+      Array.isArray(res.data) ? res.data : [],
+    );
+
+  } catch (err) {
+    console.error(err);
     setLeadManagers([]);
+    setTelecallingCategoryOptions(null);
+
+    setTelecallingCategoryError(
+      'Unable to load Telecalling Lead Manager settings.',
+    );
+  } finally {
+    setLoadingTelecallingCategory(false);
   }
 };
 
@@ -775,7 +838,36 @@ await axios.post(
       <p className="text-sm font-semibold text-blue-800">
         Convert to Lead
       </p>
-<select
+{loadingTelecallingCategory ? (
+  <p className="text-sm text-gray-500">
+    Loading Lead Manager settings...
+  </p>
+) : telecallingCategoryError ? (
+  <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+    {telecallingCategoryError}
+
+    <button
+      type="button"
+      onClick={fetchLeadManagers}
+      className="ml-2 font-semibold underline"
+    >
+      Retry
+    </button>
+  </div>
+) : automaticTelecallingAssignment ? (
+  <div className="rounded-lg border border-green-200 bg-green-50 p-3">
+    <p className="text-sm font-semibold text-green-800">
+      Automatic Lead Manager Assignment
+    </p>
+
+    <p className="mt-1 text-xs text-green-700">
+      CRM will assign this lead using the
+      Telecalling category manager settings.
+    </p>
+  </div>
+) : (
+  <>
+    <select
   value={selectedLeadManagerId}
   onChange={(e) => setSelectedLeadManagerId(e.target.value)}
   className="w-full rounded border p-2"
@@ -789,6 +881,16 @@ await axios.post(
     </option>
   ))}
 </select>
+
+    {!leadManagers.length &&
+      telecallingCategoryOptions && (
+        <p className="text-xs text-amber-700">
+          No eligible Lead Managers are configured.
+          Please contact the Owner.
+        </p>
+      )}
+  </>
+)}
 
 <select
   value={leadPotential}
@@ -857,7 +959,21 @@ await axios.post(
         <div className="flex gap-3">
           <button
             onClick={async () => {
-              if (!selectedLeadManagerId) {
+              if (
+  loadingTelecallingCategory ||
+  telecallingCategoryError ||
+  !telecallingCategoryOptions?.isActive
+) {
+  setMessage(
+    'Telecalling category settings are unavailable. Please refresh.',
+  );
+  return;
+}
+
+if (
+  !automaticTelecallingAssignment &&
+  !selectedLeadManagerId
+) {
   setMessage('Please select lead manager');
   return;
 }
@@ -873,7 +989,10 @@ if (!leadConvertNote.trim()) {
     await axios.post(
   `${backendUrl}/telecalling/contacts/${id}/convert`,
   {
-    leadManagerId: Number(selectedLeadManagerId),
+    leadManagerId:
+      automaticTelecallingAssignment
+        ? undefined
+        : Number(selectedLeadManagerId),
   potentialPercentage: Number(leadPotential),
   leadRating: leadRating ? Number(leadRating) : null,
   note: leadConvertNote.trim(),

@@ -26,6 +26,7 @@ type Lead = {
   city?: string;
   zone?: string;
   source?: string;
+  categoryId?: number | null;
   createdByName?: string;
   assignedTo?: number | null;
   potentialPercentage?: number | null;
@@ -41,6 +42,15 @@ type Lead = {
   solarMitraBusinessName?: string | null;
   solarMitraPhone?: string | null;
   solarMitraCreatorName?: string | null;
+};
+
+type LeadCategoryTab = {
+  id: number;
+  code: string;
+  name: string;
+  isActive: boolean;
+  totalLeads: number;
+  isConfiguredManager: boolean;
 };
 
 type User = {
@@ -94,6 +104,42 @@ const [loadingLeads, setLoadingLeads] = useState(false);
 const [selectedManagerId, setSelectedManagerId] = useState('');
 const [assigningByCount, setAssigningByCount] = useState(false);
   const [importingLeads, setImportingLeads] = useState(false);
+
+  const [importCategories, setImportCategories] =
+    useState<{
+      id: number;
+      code: string;
+      name: string;
+    }[]>([]);
+
+  const [importDestination, setImportDestination] =
+    useState('');
+
+  const [categoryImportResult, setCategoryImportResult] =
+    useState<{
+      categoryName?: string;
+      importedCount?: number;
+      duplicateCount?: number;
+      invalidCount?: number;
+      failedCount?: number;
+      assignedCount?: number;
+      unassignedCount?: number;
+      unprocessedCount?: number;
+      rejectedRows?: {
+        rowNumber: number;
+        sheetName?: string;
+        phone?: string;
+        reason: string;
+      }[];
+    } | null>(null);
+
+  const selectedImportCategory =
+    importCategories.find(
+      (category) =>
+        String(category.id) === importDestination,
+    );
+
+
   const leadImportInputRef = useRef<HTMLInputElement | null>(null);
   const [editingLeadId, setEditingLeadId] = useState<number | null>(null);
 const [editingLeadName, setEditingLeadName] = useState('');
@@ -164,7 +210,74 @@ const [followUpFilter, setFollowUpFilter] =
   useState<FollowUpFilter>('WITHOUT');
 
 const [leadSourceTab, setLeadSourceTab] =
-  useState<'ALL' | 'SOLAR_MITRA'>('ALL');
+  useState<string>('ALL');
+
+const [categoryTabs, setCategoryTabs] =
+  useState<LeadCategoryTab[]>([]);
+
+const categoryTabsRef = useRef<LeadCategoryTab[]>([]);
+
+const [accessibleLeadTotal, setAccessibleLeadTotal] =
+  useState<number | null>(null);
+
+const leadFetchRequestId = useRef(0);
+
+const getCategoryIdForTab = (code: string) => {
+  if (code === 'ALL') {
+    return undefined;
+  }
+
+  const category = categoryTabsRef.current.find(
+    (item) => item.code === code,
+  );
+
+  if (!category) {
+    throw new Error(
+      'Selected lead category is unavailable',
+    );
+  }
+
+  return category.id;
+};
+
+const fetchCategoryTabs = async () => {
+  try {
+    const res = await axios.get(
+      `${backendUrl}/lead-category-options/tabs`,
+      {
+        headers: getAuthHeaders(),
+      },
+    );
+
+    const categories: LeadCategoryTab[] =
+      Array.isArray(res.data?.categories)
+        ? res.data.categories
+        : [];
+
+    categoryTabsRef.current = categories;
+    setCategoryTabs(categories);
+
+    setAccessibleLeadTotal(
+      Number(res.data?.totalAccessibleLeads || 0),
+    );
+
+    return categories;
+
+  } catch (err) {
+    console.error(
+      'Failed to load lead categories',
+      err,
+    );
+
+    setMessage(
+      'Unable to refresh lead categories. Please refresh the page.',
+    );
+
+    return categoryTabsRef.current;
+  }
+};
+
+
 
 const [solarMitraFilter, setSolarMitraFilter] =
   useState('');
@@ -219,6 +332,9 @@ const canManageLeadOperations = currentRoles.some((role) =>
 }, []);
 
   useEffect(() => {
+  void (async () => {
+  const availableCategories =
+    await fetchCategoryTabs();
   const savedFilters = sessionStorage.getItem(LEAD_FILTER_STORAGE_KEY);
 
   if (savedFilters) {
@@ -240,14 +356,23 @@ const canManageLeadOperations = currentRoles.some((role) =>
   parsed.leadManagerFilter || '',
 );
 
-setLeadSourceTab(
-  parsed.leadSourceTab === 'SOLAR_MITRA'
-    ? 'SOLAR_MITRA'
-    : 'ALL',
-);
+const requestedTab =
+  String(parsed.leadSourceTab || 'ALL');
+
+const restoredTab =
+  requestedTab === 'ALL' ||
+  availableCategories.some(
+    (category) => category.code === requestedTab,
+  )
+    ? requestedTab
+    : 'ALL';
+
+setLeadSourceTab(restoredTab);
 
 setSolarMitraFilter(
-  parsed.solarMitraFilter || '',
+  restoredTab === 'SOLAR_MITRA'
+    ? parsed.solarMitraFilter || ''
+    : '',
 );
 
 const savedFollowUpFilter = String(
@@ -262,10 +387,20 @@ setFollowUpFilter(
 );
 
       const savedPage = Number(parsed.leadPage || 1);
-      const finalPage = savedPage > 0 ? savedPage : 1;
+      const finalPage =
+        restoredTab === requestedTab && savedPage > 0
+          ? savedPage
+          : 1;
 
       setLeadPage(finalPage);
-      fetchLeads(finalPage, parsed);
+      fetchLeads(finalPage, {
+        ...parsed,
+        leadSourceTab: restoredTab,
+        solarMitraFilter:
+          restoredTab === 'SOLAR_MITRA'
+            ? parsed.solarMitraFilter || ''
+            : '',
+      });
     } catch (err) {
       console.error(err);
       fetchLeads(1);
@@ -274,6 +409,7 @@ setFollowUpFilter(
     fetchLeads(1);
   }
 
+  })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
 }, []);
 
@@ -287,10 +423,36 @@ setFollowUpFilter(
   if (currentUser && canAssignLeads) {
     fetchUsers();
     fetchSolarMitraOptions();
+    fetchImportCategories();
   }
 }, [currentUser]);
 
-  const fetchSolarMitraOptions = async () => {
+
+const fetchImportCategories = async () => {
+  try {
+    const res = await axios.get(
+      `${backendUrl}/lead-category-options/import`,
+      {
+        headers: getAuthHeaders(),
+      },
+    );
+
+    setImportCategories(
+      Array.isArray(res.data)
+        ? res.data
+        : [],
+    );
+  } catch (err) {
+    console.error(
+      'Failed to load import categories',
+      err,
+    );
+
+    setImportCategories([]);
+  }
+};
+
+const fetchSolarMitraOptions = async () => {
   try {
     const res = await axios.get(
       `${backendUrl}/leads/solar-mitra-options/list`,
@@ -485,7 +647,7 @@ setFollowUpFilter(
   pageNumber = 1,
   overrideFilters?: any,
 ) => {
-  if (loadingLeads) return;
+  const requestId = ++leadFetchRequestId.current;
 
   try {
     setLoadingLeads(true);
@@ -551,11 +713,9 @@ setFollowUpFilter(
           String(activeFilters.contactedStatusFilter || '').trim() || undefined,
         assignedTo:
           String(activeFilters.leadManagerFilter || '').trim() || undefined,
-          solarMitraOnly:
-  activeFilters.leadSourceTab ===
-  'SOLAR_MITRA'
-    ? 'true'
-    : undefined,
+          categoryId: getCategoryIdForTab(
+            activeFilters.leadSourceTab,
+          ),
 
 solarMitraId:
   activeFilters.leadSourceTab ===
@@ -572,6 +732,10 @@ solarMitraId:
       },
     });
 
+    if (requestId !== leadFetchRequestId.current) {
+      return;
+    }
+
     const responseData = res.data || {};
     const data = Array.isArray(responseData.data)
       ? responseData.data
@@ -585,13 +749,18 @@ solarMitraId:
     setLeadPage(Number(responseData.page || pageNumber));
     setLeadTotalPages(Number(responseData.totalPages || 1));
   } catch (err) {
+    if (requestId !== leadFetchRequestId.current) {
+      return;
+    }
     console.error(err);
     setLeads([]);
     setFilteredLeads([]);
     setLeadTotal(0);
     setLeadTotalPages(1);
   } finally {
-    setLoadingLeads(false);
+    if (requestId === leadFetchRequestId.current) {
+      setLoadingLeads(false);
+    }
   }
 };
 
@@ -678,10 +847,7 @@ const exportFilteredLeads = async () => {
 
 followUpFilter,
 
-solarMitraOnly:
-  leadSourceTab === 'SOLAR_MITRA'
-    ? 'true'
-    : undefined,
+categoryId: getCategoryIdForTab(leadSourceTab),
 
 solarMitraId:
   leadSourceTab === 'SOLAR_MITRA' &&
@@ -804,44 +970,105 @@ solarMitraId:
   }
 };
 
-    const handleImportLeads = async (
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
 
-    try {
-      setImportingLeads(true);
-      setMessage('');
+const handleImportLeads = async (
+  e: React.ChangeEvent<HTMLInputElement>
+) => {
+  const file = e.target.files?.[0];
 
-      const formData = new FormData();
-      formData.append('file', file);
+  if (!file) return;
 
-      const res = await axios.post(`${backendUrl}/leads/import`, formData, {
-        headers: {
-          ...getAuthHeaders(),
-        },
-      });
+  if (!importDestination) {
+    setMessage('Please select an import destination.');
+    e.target.value = '';
+    return;
+  }
+
+  const directImport =
+    importDestination !== 'STORAGE';
+
+  if (directImport && !selectedImportCategory) {
+    setMessage('Selected import category is unavailable.');
+    e.target.value = '';
+    return;
+  }
+
+  try {
+    setImportingLeads(true);
+    setMessage('');
+    setCategoryImportResult(null);
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    const endpoint = directImport
+      ? `${backendUrl}/leads/import/category/${importDestination}`
+      : `${backendUrl}/leads/import`;
+
+    const res = await axios.post(
+      endpoint,
+      formData,
+      {
+        headers: getAuthHeaders(),
+      },
+    );
+
+    if (directImport) {
+      setCategoryImportResult(res.data);
 
       setMessage(
-  `${res?.data?.message || 'Lead import completed'} Imported: ${
-    res?.data?.importedCount || 0
-  }, Skipped: ${res?.data?.skippedCount || 0}, Duplicates: ${
-    res?.data?.duplicateCount || 0
-  }`
-);
-      if (leadImportInputRef.current) {
-        leadImportInputRef.current.value = '';
-      }
+        `${res.data.categoryName || 'Category'}: ` +
+        `${res.data.importedCount || 0} imported, ` +
+        `${res.data.duplicateCount || 0} duplicates, ` +
+        `${res.data.invalidCount || 0} invalid, ` +
+        `${res.data.failedCount || 0} failed, ` +
+        `${res.data.unprocessedCount || 0} unprocessed. ` +
+        `${res.data.assignedCount || 0} assigned, ` +
+        `${res.data.unassignedCount || 0} unassigned.`
+      );
+    } else {
+      setMessage(
+        `${res.data.message || 'Storage import completed'} ` +
+        `Imported: ${res.data.importedCount || 0}, ` +
+        `Skipped: ${res.data.skippedCount || 0}, ` +
+        `Duplicates: ${res.data.duplicateCount || 0}`
+      );
 
-      await fetchLeads();
-    } catch (err: any) {
-      console.error(err);
-      setMessage(err?.response?.data?.message || 'Lead import failed');
-    } finally {
-      setImportingLeads(false);
+      if (showStorage) {
+        await fetchStorageLeads(1);
+      }
     }
-  };
+
+    await fetchCategoryTabs();
+
+    if (directImport && selectedImportCategory) {
+      setLeadSourceTab(selectedImportCategory.code);
+      setSolarMitraFilter('');
+      setSolarMitraSearch('');
+
+      await fetchLeads(1, {
+        leadSourceTab: selectedImportCategory.code,
+        solarMitraFilter: '',
+      });
+    } else {
+      await fetchLeads(1);
+    }
+
+  } catch (err: any) {
+    console.error(err);
+
+    setMessage(
+      err?.response?.data?.message ||
+      'Lead import failed',
+    );
+  } finally {
+    setImportingLeads(false);
+
+    if (leadImportInputRef.current) {
+      leadImportInputRef.current.value = '';
+    }
+  }
+};
 
   const assignLead = async (leadId: number, userId: number) => {
     if (!userId) return;
@@ -1554,6 +1781,8 @@ setSolarMitraSearch('');
   }
 
   try {
+    const selectedCategoryId =
+      getCategoryIdForTab(leadSourceTab);
     const res = await axios.get(`${backendUrl}/leads/autocall`, {
   headers: {
     ...getAuthHeaders(),
@@ -1562,13 +1791,18 @@ setSolarMitraSearch('');
   },
   params: {
     t: Date.now(),
+    categoryId: selectedCategoryId,
   },
 });
 
     const backendQueue = Array.isArray(res.data) ? res.data : [];
 
     const validQueue = backendQueue.filter((lead: Lead) =>
-      !!String(lead.phone || '').trim()
+      !!String(lead.phone || '').trim() &&
+      (
+        selectedCategoryId === undefined ||
+        Number(lead.categoryId) === selectedCategoryId
+      )
     );
 
     if (!validQueue.length) {
@@ -1720,10 +1954,45 @@ setSolarMitraSearch('');
                 onChange={handleImportLeads}
                 className="hidden"
               />
+
+              <select
+                value={importDestination}
+                onChange={(e) =>
+                  setImportDestination(e.target.value)
+                }
+                disabled={importingLeads}
+                className="rounded border bg-white px-3 py-2 text-sm"
+                aria-label="Import destination"
+              >
+                <option value="">
+                  Select Import Destination
+                </option>
+
+                <option value="STORAGE">
+                  Lead Storage (Existing Import)
+                </option>
+
+                {importCategories.map((category) => (
+                  <option
+                    key={category.id}
+                    value={category.id}
+                  >
+                    {category.name}
+                  </option>
+                ))}
+              </select>
+
+              {selectedImportCategory?.code === 'IVR' && (
+                <span className="w-full text-xs text-gray-600">
+                  Upload only interested (1-response) leads
+                  exported from the IVR system.
+                </span>
+              )}
+
               <button
                 type="button"
                 onClick={() => leadImportInputRef.current?.click()}
-                disabled={importingLeads}
+                disabled={importingLeads || !importDestination}
                 className="rounded bg-purple-600 px-4 py-2 text-white"
               >
                 {importingLeads ? 'Importing...' : 'Import Leads'}
@@ -1769,63 +2038,124 @@ disabled={isAutoCalling}
         </div>
       </div>
 
-      <div className="mb-4 flex flex-wrap gap-2">
-  <button
-    type="button"
-    onClick={() => {
-      setLeadSourceTab('ALL');
-      setSolarMitraFilter('');
-      setSolarMitraSearch('');
-      setLeadPage(1);
 
-      fetchLeads(1, {
-        searchName,
-        searchPhone,
-        searchCity,
-        potentialFilter,
-        contactedStatusFilter,
-        leadManagerFilter,
-        followUpFilter,
-        leadSourceTab: 'ALL',
-        solarMitraFilter: '',
-      });
-    }}
-    className={`rounded-lg px-4 py-2 text-sm font-semibold ${
-      leadSourceTab === 'ALL'
-        ? 'bg-blue-600 text-white'
-        : 'border bg-white text-gray-700'
-    }`}
-  >
-    All Leads
-  </button>
+      {categoryImportResult &&
+        (categoryImportResult.rejectedRows?.length || 0) > 0 && (
+          <details className="mb-4 rounded-xl border bg-white p-4">
+            <summary className="cursor-pointer text-sm font-semibold">
+              Import rejection details
+              ({categoryImportResult.rejectedRows?.length})
+            </summary>
 
-  <button
-    type="button"
-    onClick={() => {
-      setLeadSourceTab('SOLAR_MITRA');
-      setLeadPage(1);
+            <div className="mt-3 max-h-72 overflow-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b bg-gray-50">
+                    <th className="p-2">Sheet</th>
+                    <th className="p-2">Row</th>
+                    <th className="p-2">Phone</th>
+                    <th className="p-2">Reason</th>
+                  </tr>
+                </thead>
 
-      fetchLeads(1, {
-        searchName,
-        searchPhone,
-        searchCity,
-        potentialFilter,
-        contactedStatusFilter,
-        leadManagerFilter,
-        followUpFilter,
-        leadSourceTab: 'SOLAR_MITRA',
-        solarMitraFilter,
-      });
-    }}
-    className={`rounded-lg px-4 py-2 text-sm font-semibold ${
-      leadSourceTab === 'SOLAR_MITRA'
-        ? 'bg-orange-600 text-white'
-        : 'border bg-white text-gray-700'
-    }`}
-  >
-    Solar Mitra Leads
-  </button>
-</div>
+                <tbody>
+                  {categoryImportResult.rejectedRows?.map(
+                    (row, index) => (
+                      <tr
+                        key={index}
+                        className="border-b"
+                      >
+                        <td className="p-2">
+                          {row.sheetName || '-'}
+                        </td>
+                        <td className="p-2">
+                          {row.rowNumber}
+                        </td>
+                        <td className="p-2">
+                          {row.phone || '-'}
+                        </td>
+                        <td className="p-2 text-red-700">
+                          {row.reason}
+                        </td>
+                      </tr>
+                    ),
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        )}
+
+
+            {isOwner && (
+        <div className="mb-3 flex justify-end">
+          <Link
+            href="/leads/settings"
+            className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700"
+          >
+            Lead Category Settings
+          </Link>
+        </div>
+      )}
+<div className="mb-4 flex flex-wrap gap-2">
+        {[
+          {
+            code: 'ALL',
+            name: 'All Leads',
+            totalLeads: accessibleLeadTotal,
+            isActive: true,
+          },
+          ...categoryTabs,
+        ].map((category) => (
+          <button
+            key={category.code}
+            type="button"
+            disabled={isAutoCalling}
+            aria-pressed={
+              leadSourceTab === category.code
+            }
+            title="Accessible leads before search filters"
+            onClick={() => {
+              const nextCode = category.code;
+
+              const nextSolarMitra =
+                nextCode === 'SOLAR_MITRA'
+                  ? solarMitraFilter
+                  : '';
+
+              setLeadSourceTab(nextCode);
+
+              if (nextCode !== 'SOLAR_MITRA') {
+                setSolarMitraFilter('');
+                setSolarMitraSearch('');
+              }
+
+              setLeadPage(1);
+
+              fetchLeads(1, {
+                leadSourceTab: nextCode,
+                solarMitraFilter: nextSolarMitra,
+              });
+            }}
+            className={`rounded-lg border px-4 py-2 text-sm font-semibold transition-colors ${
+              leadSourceTab === category.code
+                ? 'border-blue-600 bg-blue-600 text-white'
+                : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-100'
+            } ${isAutoCalling ? 'opacity-60' : ''}`}
+          >
+            {category.name}
+
+            {!category.isActive && ' (Inactive)'}
+
+            {followUpFilter === 'WITHOUT' &&
+              category.totalLeads !== null && (
+                <span className="ml-2 text-xs opacity-80">
+                  {category.totalLeads.toLocaleString('en-IN')}
+                </span>
+              )}
+          </button>
+        ))}
+      </div>
 
 {leadSourceTab === 'SOLAR_MITRA' && (
   <div className="mb-4 rounded-xl border border-orange-200 bg-orange-50 p-4">

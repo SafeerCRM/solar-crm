@@ -7,6 +7,7 @@ import { FollowupController } from './followup.controller';
 import { FollowUp } from './follow-up.entity';
 
 import { Lead } from '../leads/lead.entity';
+import { LeadsModule } from '../leads/leads.module';
 import { Meeting } from '../meeting/meeting.entity';
 
 import {
@@ -28,6 +29,7 @@ import {
       Lead,
       Meeting,
     ]),
+    LeadsModule,
     PushNotificationModule,
     MeetingAccountabilityModule,
   ],

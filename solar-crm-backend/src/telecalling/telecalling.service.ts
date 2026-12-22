@@ -1,3 +1,4 @@
+import { LeadCategory } from '../leads/lead-category.entity';
 import { MeetingGeographyService } from '../meeting-accountability/meeting-geography.service';
 
 import {
@@ -2840,31 +2841,84 @@ if (!cleanNote) {
   );
 }
 
-  if (!leadManagerId || Number.isNaN(Number(leadManagerId))) {
-    throw new BadRequestException('Lead manager is required');
+  const normalizedPhone = this.normalizePhone(contact.phone);
+
+  if (!/^\d{10}$/.test(normalizedPhone)) {
+    throw new BadRequestException(
+      'Valid 10 digit customer phone is required',
+    );
   }
 
-  const leadManager = await this.userRepository.findOne({
-    where: { id: Number(leadManagerId) },
-  });
+  // Match the central lead creation lock order:
+  // customer phone first, category second.
+  await manager.query(
+    `SELECT pg_advisory_xact_lock(
+      hashtext($1),
+      hashtext($2)
+    )`,
+    ['CRM_LEAD_PHONE', normalizedPhone],
+  );
 
-  if (!leadManager) {
-    throw new NotFoundException('Lead manager not found');
+  const telecallingCategory = await manager
+    .getRepository(LeadCategory)
+    .findOne({
+      where: { code: 'TELECALLING' },
+      lock: { mode: 'pessimistic_write' },
+    });
+
+  if (!telecallingCategory) {
+    throw new BadRequestException(
+      'Telecalling lead category is unavailable',
+    );
   }
 
-  const managerRoles: UserRole[] = Array.isArray(leadManager.roles)
-    ? (leadManager.roles as UserRole[])
-    : [];
+  const automaticAssignment =
+    telecallingCategory.isActive &&
+    telecallingCategory.autoAssignmentEnabled;
 
-  if (!managerRoles.includes(UserRole.LEAD_MANAGER)) {
-    throw new BadRequestException('Selected user must have LEAD_MANAGER role');
+  let leadManager: User | null = null;
+
+  if (!automaticAssignment) {
+    const selectedManagerId = Number(leadManagerId);
+
+    if (
+      !Number.isSafeInteger(selectedManagerId) ||
+      selectedManagerId <= 0 ||
+      selectedManagerId > 2147483647
+    ) {
+      throw new BadRequestException(
+        'Lead manager is required',
+      );
+    }
+
+    leadManager = await manager
+      .getRepository(User)
+      .findOne({
+        where: { id: selectedManagerId },
+      });
+
+    if (!leadManager || leadManager.isHidden) {
+      throw new BadRequestException(
+        'Selected Lead Manager is not available',
+      );
+    }
+
+    if (
+      !leadManager.roles?.includes(
+        UserRole.LEAD_MANAGER,
+      )
+    ) {
+      throw new BadRequestException(
+        'Selected user must have LEAD_MANAGER role',
+      );
+    }
   }
 
   if (contact.convertedToLead) {
     throw new BadRequestException('This contact is already converted to lead');
   }
 
-  const normalizedPhone = this.normalizePhone(contact.phone);
+
 
   const existingLead = await leadRepository.findOne({
   where: { phone: normalizedPhone },
@@ -2890,7 +2944,7 @@ const finalLeadRemarks = latestContext
     city: contact.city,
     address: contact.address || contact.location || contact.city || '',
     source: 'TELECALLING',
-    assignedTo: leadManager.id,
+    assignedTo: leadManager?.id,
     createdBy: user.id,
     createdByName: user.name,
     originTelecallerId: contact.assignedTo,
@@ -2918,7 +2972,28 @@ const finalLeadRemarks = latestContext
     undefined,
     undefined,
     manager,
+    {
+      preserveExplicitAssignment: false,
+    },
   );
+
+  const actualAssignedManager = savedLead.assignedTo
+    ? await manager.getRepository(
+        this.userRepository.target,
+      ).findOne({
+        where: {
+          id: savedLead.assignedTo,
+        },
+      })
+    : null;
+
+  const actualAssignedManagerName =
+    actualAssignedManager?.name ||
+    (
+      savedLead.assignedTo
+        ? `User ${savedLead.assignedTo}`
+        : 'Unassigned - Owner attention required'
+    );
 
   contact.convertedToLead = true;
 contact.status = ContactStatus.CONVERTED;
@@ -2930,8 +3005,8 @@ if (this.isStageProgressionValid((contact as any).stage, 'LEAD')) {
 
 console.log(`Stage change check: contact ${contact.id} → ${(contact as any).stage}`);
   contact.remarks = contact.remarks
-    ? `${contact.remarks}\nConverted to lead by ${user.name} and assigned to ${leadManager.name}`
-    : `Converted to lead by ${user.name} and assigned to ${leadManager.name}`;
+    ? `${contact.remarks}\nConverted to lead by ${user.name} and assigned to ${actualAssignedManagerName}`
+    : `Converted to lead by ${user.name} and assigned to ${actualAssignedManagerName}`;
 
    await contactNoteRepository.save(
   contactNoteRepository.create({
@@ -2947,8 +3022,8 @@ await contactRepository.save(contact);
       return {
       message: 'Contact converted to lead successfully',
       lead: savedLead,
-      assignedTo: leadManager.id,
-      assignedToName: leadManager.name,
+      assignedTo: savedLead.assignedTo ?? null,
+      assignedToName: actualAssignedManagerName,
     };
   },
 );

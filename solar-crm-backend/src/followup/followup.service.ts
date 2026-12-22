@@ -1,5 +1,6 @@
 import {
   ForbiddenException,
+  BadRequestException,
   Injectable,
   NotFoundException,
   Logger,
@@ -15,7 +16,12 @@ import {
 import { FollowUp, FollowUpStatus } from './follow-up.entity';
 import { Lead } from '../leads/lead.entity';
 import { Meeting } from '../meeting/meeting.entity';
-import { UserRole } from '../users/user.entity';
+import { User, UserRole } from '../users/user.entity';
+import { LeadAssignmentService } from '../leads/lead-assignment.service';
+import { LeadAssignmentType } from '../leads/lead-assignment-history.entity';
+import { LeadCategory } from '../leads/lead-category.entity';
+import { LeadCategoryManager } from '../leads/lead-category-manager.entity';
+import { randomUUID } from 'crypto';
 import {
   MeetingAssignmentService,
 } from '../meeting-accountability/meeting-assignment.service';
@@ -44,6 +50,9 @@ export class FollowupService {
 
   private readonly meetingActivityEventService:
   MeetingActivityEventService,
+
+  private readonly leadAssignmentService:
+    LeadAssignmentService,
   ) {}
 
   private async saveFollowupWithActivityEvidence(
@@ -1279,100 +1288,383 @@ return savedFollowUp;
       );
     }
 
+
     const assignedTo = Number(body.assignedTo);
-    const limit = Number(body.limit) > 0 ? Number(body.limit) : null;
+    const requestedLimit = Number(body.limit || 0);
 
-    if (!assignedTo || Number.isNaN(assignedTo)) {
-            throw new ForbiddenException('Valid lead manager is required');
+    if (
+      !Number.isSafeInteger(assignedTo) ||
+      assignedTo <= 0 ||
+      assignedTo > 2147483647
+    ) {
+      throw new BadRequestException(
+        'Valid Lead Manager is required',
+      );
     }
 
-        const name = String(body.name || '').trim().toLowerCase();
-    const phone = String(body.phone || '').trim().toLowerCase();
-    const leadPotential = String(body.leadPotential || '').trim().toUpperCase();
-    const city = String(body.city || '').trim().toLowerCase();
-    const zone = String(body.zone || '').trim().toLowerCase();
-
-    const qb = this.followUpRepository
-      .createQueryBuilder('followUp')
-      .leftJoinAndSelect('followUp.lead', 'lead')
-      .where('followUp.status = :status', { status: FollowUpStatus.PENDING });
-
-        if (name) {
-      qb.andWhere(`LOWER(COALESCE(lead.name, '')) LIKE :name`, {
-        name: `%${name}%`,
-      });
+    if (
+      !Number.isSafeInteger(requestedLimit) ||
+      requestedLimit < 0
+    ) {
+      throw new BadRequestException(
+        'Invalid assignment limit',
+      );
     }
 
-    if (phone) {
-      qb.andWhere(`LOWER(COALESCE(lead.phone, '')) LIKE :phone`, {
-        phone: `%${phone}%`,
-      });
-    }
-
-    if (leadPotential) {
-      qb.andWhere(`UPPER(COALESCE(lead.potential, '')) = :leadPotential`, {
-        leadPotential,
-      });
-    }
-
-    if (city) {
-      qb.andWhere(`LOWER(COALESCE(lead.city, '')) LIKE :city`, {
-        city: `%${city}%`,
-      });
-    }
-
-    if (zone) {
-      qb.andWhere(`LOWER(COALESCE(lead.zone, '')) LIKE :zone`, {
-        zone: `%${zone}%`,
-      });
-    }
-
-    let matchedFollowups = await qb
-  .orderBy('followUp.followUpDate', 'ASC') // oldest first
-  .getMany();
-
-if (limit && matchedFollowups.length > limit) {
-  matchedFollowups = matchedFollowups.slice(0, limit);
-}
-
-    if (!matchedFollowups.length) {
-      return {
-        message: 'No followups found for selected filters',
-        updatedFollowups: 0,
-        updatedLeads: 0,
-      };
-    }
-
-    const followupIds = matchedFollowups.map((f) => f.id);
-    const leadIds = Array.from(
-      new Set(
-        matchedFollowups
-          .map((f) => Number(f.leadId))
-          .filter((id) => Number.isInteger(id) && id > 0),
-      ),
+    const actorId = Number(
+      user?.id ?? user?.sub,
     );
 
-    await this.followUpRepository
-      .createQueryBuilder()
-      .update(FollowUp)
-      .set({ assignedTo })
-      .where('id IN (:...ids)', { ids: followupIds })
-      .execute();
+    const restrictedManager =
+      this.isLeadManager(user) &&
+      !this.isOwner(user);
 
-    if (leadIds.length) {
-      await this.leadRepository
-        .createQueryBuilder()
-        .update(Lead)
-        .set({ assignedTo })
-        .where('id IN (:...ids)', { ids: leadIds })
-        .execute();
+    if (
+      !Number.isSafeInteger(actorId) ||
+      actorId <= 0
+    ) {
+      throw new ForbiddenException(
+        'Authenticated user is required',
+      );
     }
 
-    return {
-      message: 'Filtered followups assigned successfully',
-      updatedFollowups: followupIds.length,
-      updatedLeads: leadIds.length,
-    };
+    return this.followUpRepository.manager
+      .transaction(async (manager) => {
+        const followupRepo =
+          manager.getRepository(FollowUp);
+
+        const target = await manager
+          .getRepository(User)
+          .findOne({
+            where: {
+              id: assignedTo,
+              isHidden: false,
+            },
+          });
+
+        if (
+          !target ||
+          !target.roles?.includes(UserRole.LEAD_MANAGER)
+        ) {
+          throw new BadRequestException(
+            'Selected user must be an active Lead Manager',
+          );
+        }
+
+        const name = String(
+          body.name || '',
+        ).trim().toLowerCase();
+
+        const phone = String(
+          body.phone || '',
+        ).trim().toLowerCase();
+
+        const leadPotential = String(
+          body.leadPotential || '',
+        ).trim().toUpperCase();
+
+        const city = String(
+          body.city || '',
+        ).trim().toLowerCase();
+
+        const zone = String(
+          body.zone || '',
+        ).trim().toLowerCase();
+
+        const qb = followupRepo
+          .createQueryBuilder('followUp')
+          .leftJoinAndSelect(
+            'followUp.lead',
+            'lead',
+          )
+          .where(
+            'followUp.status = :pendingStatus',
+            {
+              pendingStatus:
+                FollowUpStatus.PENDING,
+            },
+          );
+
+        if (restrictedManager) {
+          qb.andWhere(
+            'followUp.assignedTo = :actorId',
+            { actorId },
+          );
+
+          qb.andWhere(
+            `(
+              followUp."leadId" IS NULL
+              OR (
+                (
+                  lead."assignedTo" = :actorId
+                  OR lead."createdBy" = :actorId
+                )
+                AND EXISTS (
+                  SELECT 1
+                  FROM lead_category_manager mapping
+                  WHERE mapping."categoryId" =
+                    lead."categoryId"
+                    AND mapping."userId" = :actorId
+                    AND mapping."isActive" = true
+                )
+              )
+            )`,
+          );
+        }
+
+        if (name) {
+          qb.andWhere(
+            "LOWER(COALESCE(lead.name, '')) LIKE :name",
+            { name: '%' + name + '%' },
+          );
+        }
+
+        if (phone) {
+          qb.andWhere(
+            "LOWER(COALESCE(lead.phone, '')) LIKE :phone",
+            { phone: '%' + phone + '%' },
+          );
+        }
+
+        if (leadPotential) {
+          qb.andWhere(
+            "UPPER(COALESCE(lead.potential::text, '')) = :leadPotential",
+            { leadPotential },
+          );
+        }
+
+        if (city) {
+          qb.andWhere(
+            "LOWER(COALESCE(lead.city, '')) LIKE :city",
+            { city: '%' + city + '%' },
+          );
+        }
+
+        if (zone) {
+          qb.andWhere(
+            "LOWER(COALESCE(lead.zone, '')) LIKE :zone",
+            { zone: '%' + zone + '%' },
+          );
+        }
+
+        let matched = await qb
+          .orderBy('followUp.followUpDate', 'ASC')
+          .addOrderBy('followUp.id', 'ASC')
+          .getMany();
+
+        if (requestedLimit > 0) {
+          matched = matched.slice(
+            0,
+            requestedLimit,
+          );
+        }
+
+        if (!matched.length) {
+          return {
+            message:
+              'No followups found for selected filters',
+            updatedFollowups: 0,
+            updatedLeads: 0,
+          };
+        }
+
+        const leadIds = [
+          ...new Set(
+            matched
+              .map((item) => Number(item.leadId))
+              .filter(
+                (id) =>
+                  Number.isInteger(id) &&
+                  id > 0,
+              ),
+          ),
+        ].sort((a, b) => a - b);
+
+        const followupIds = matched
+          .map((item) => item.id)
+          .sort((a, b) => a - b);
+
+        // Always lock leads before followups.
+        const lockedLeads = leadIds.length
+          ? await manager
+              .getRepository(Lead)
+              .createQueryBuilder('lead')
+              .where(
+                'lead.id IN (:...leadIds)',
+                { leadIds },
+              )
+              .orderBy('lead.id', 'ASC')
+              .setLock('pessimistic_write')
+              .getMany()
+          : [];
+
+        if (lockedLeads.length !== leadIds.length) {
+          throw new BadRequestException(
+            'Linked lead records changed. Refresh and try again.',
+          );
+        }
+
+        const categoryIds = [
+          ...new Set(
+            lockedLeads
+              .map((lead) => lead.categoryId)
+              .filter(
+                (id): id is number =>
+                  id != null,
+              ),
+          ),
+        ].sort((a, b) => a - b);
+
+        for (const categoryId of categoryIds) {
+          await manager
+            .getRepository(LeadCategory)
+            .findOne({
+              where: { id: categoryId },
+              lock: {
+                mode: 'pessimistic_read',
+              },
+            });
+        }
+
+        if (restrictedManager && lockedLeads.length) {
+          const mappings = categoryIds.length
+            ? await manager
+                .getRepository(LeadCategoryManager)
+                .find({
+                  where: {
+                    categoryId: In(categoryIds),
+                    userId: actorId,
+                    isActive: true,
+                  },
+                })
+            : [];
+
+          const accessibleCategories = new Set(
+            mappings.map(
+              (mapping) => mapping.categoryId,
+            ),
+          );
+
+          for (const lead of lockedLeads) {
+            if (
+              lead.categoryId == null ||
+              !accessibleCategories.has(
+                lead.categoryId,
+              ) ||
+              (
+                lead.assignedTo !== actorId &&
+                lead.createdBy !== actorId
+              )
+            ) {
+              throw new ForbiddenException(
+                'Linked lead is outside your category or ownership access',
+              );
+            }
+          }
+        }
+
+        for (const categoryId of [
+          ...new Set(
+            lockedLeads.map(
+              (lead) => lead.categoryId ?? null,
+            ),
+          ),
+        ]) {
+          await this.leadAssignmentService
+            .getEligibleTarget(
+              manager,
+              assignedTo,
+              categoryId,
+              true,
+            );
+        }
+
+        const lockedFollowups =
+          await followupRepo
+            .createQueryBuilder('followUp')
+            .where(
+              'followUp.id IN (:...followupIds)',
+              { followupIds },
+            )
+            .orderBy('followUp.id', 'ASC')
+            .setLock('pessimistic_write')
+            .getMany();
+
+        const previousFollowups = new Map(
+          matched.map(
+            (item) => [item.id, item],
+          ),
+        );
+
+        if (
+          lockedFollowups.length !== followupIds.length ||
+          lockedFollowups.some((item) => {
+            const previous =
+              previousFollowups.get(item.id);
+
+            return (
+              !previous ||
+              item.status !== FollowUpStatus.PENDING ||
+              item.assignedTo !== previous.assignedTo ||
+              item.leadId !== previous.leadId ||
+              (
+                restrictedManager &&
+                item.assignedTo !== actorId
+              )
+            );
+          })
+        ) {
+          throw new BadRequestException(
+            'Followups changed. Refresh and try again.',
+          );
+        }
+
+        const operationKey = randomUUID();
+
+        let updatedLeads = 0;
+
+        for (const lead of lockedLeads) {
+          const result =
+            await this.leadAssignmentService.assignLead(
+              manager,
+              lead.id,
+              assignedTo,
+              {
+                assignmentType:
+                  LeadAssignmentType.FOLLOWUP_ASSIGNMENT,
+                actor: user,
+                operationKey,
+                expectedFromUserId:
+                  lead.assignedTo ?? null,
+                requireLeadManager: true,
+
+                // Only the explicitly selected
+                // followups are reassigned here.
+                transferPendingFollowups: false,
+
+                remarks:
+                  'Ownership changed through filtered followup assignment',
+              },
+            );
+
+          if (result.changed) {
+            updatedLeads++;
+          }
+        }
+
+        await followupRepo.update(
+          followupIds,
+          { assignedTo },
+        );
+
+        return {
+          message:
+            'Filtered followups assigned successfully',
+          updatedFollowups: followupIds.length,
+          updatedLeads,
+          operationKey,
+        };
+      });
   }
 
   async getConvertToMeetingData(id: number, user: any) {

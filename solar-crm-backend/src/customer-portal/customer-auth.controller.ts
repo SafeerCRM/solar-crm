@@ -269,11 +269,16 @@ async createCustomerReferral(
     throw new UnauthorizedException('Invalid customer token');
   }
 
-  return this.service.createReferral({
-    ...body,
-    customerId: Number(payload.customerId),
-    customerCode: payload.customerCode,
-  });
+  return this.service.createReferral(
+    {
+      ...body,
+      customerId: Number(payload.customerId),
+      customerCode: payload.customerCode,
+    },
+    {
+      fromCustomerPortal: true,
+    },
+  );
 }
 
 @Post('work-date-requests')

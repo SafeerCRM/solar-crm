@@ -48,6 +48,9 @@ const [loadingActivities, setLoadingActivities] =
 const [assigneeSearch, setAssigneeSearch] = useState('');
 const [showAssigneeOptions, setShowAssigneeOptions] = useState(false);
 const [assigning, setAssigning] = useState(false);
+const [convertingReferral, setConvertingReferral] =
+  useState(false);
+
 
   const [filters, setFilters] = useState({
   search: '',
@@ -143,8 +146,58 @@ if (stillVisible) {
 });
   };
 
-  const assignReferral = async (user: CrmUser) => {
+
+const convertHistoricalReferral = async () => {
+  if (
+    !selected?.id ||
+    selected.linkedLeadId ||
+    convertingReferral
+  ) {
+    return;
+  }
+
+  const confirmed = window.confirm(
+    'Convert this historical customer referral into a Customer Reference Lead?',
+  );
+
+  if (!confirmed) return;
+
+  const referralId = selected.id;
+
+  try {
+    setConvertingReferral(true);
+
+    await axios.post(
+      `${API_BASE_URL}/customer-portal/referrals/${referralId}/convert-to-lead`,
+      {},
+      { headers: headers() },
+    );
+
+    await loadReferrals();
+    await loadActivities(referralId);
+
+    alert('Customer Reference Lead created successfully.');
+
+  } catch (error: any) {
+    alert(
+      error?.response?.data?.message ||
+      'Unable to convert this referral into a lead.',
+    );
+  } finally {
+    setConvertingReferral(false);
+  }
+};
+
+const assignReferral = async (user: CrmUser) => {
   if (!selected?.id) return;
+
+  if (selected.linkedLeadId) {
+    alert(
+      'This referral already has a CRM lead. Manage its assignment from the Leads section.',
+    );
+    return;
+  }
+
 
   const primaryRole =
     (user.roles || []).find((role) =>
@@ -307,7 +360,7 @@ loadReferrals();
       <section className="rounded-[2rem] bg-gradient-to-r from-orange-500 via-yellow-500 to-emerald-500 p-6 text-white shadow-2xl">
         <h1 className="text-4xl font-black">Customer Referrals</h1>
         <p className="mt-2 text-sm font-semibold text-white/90">
-          Track referred contacts from customer portal, convert to lead/meeting/project and manage rewards.
+          Track customer reference leads, CRM progress and referral rewards.
         </p>
 
         <div className="mt-6 grid gap-4 md:grid-cols-6">
@@ -525,7 +578,7 @@ loadReferrals();
               {activeTab === 'OVERVIEW' && (
                 <div className="mt-5 grid gap-5 lg:grid-cols-2">
                   <InfoGroup
-                    title="Referred Contact"
+                    title="Referred Customer"
                     rows={[
                       ['Name', selected.referredName],
                       ['Phone', selected.referredPhone],
@@ -545,10 +598,16 @@ loadReferrals();
                   />
 
                   <div className="rounded-3xl bg-blue-50 p-5 lg:col-span-2">
-  <h3 className="font-black text-blue-900">Assign Referral</h3>
+  <h3 className="font-black text-blue-900">
+    {selected.linkedLeadId
+      ? 'Customer Reference Lead Created'
+      : 'Historical Referral Assignment'}
+  </h3>
 
   <p className="mt-1 text-sm text-blue-700">
-    Assign this referred contact to telecalling team. The normal CRM flow will continue from there.
+    {selected.linkedLeadId
+      ? 'This referral is already registered as a Customer Reference Lead. Assignment and follow-up will continue through the Leads section.'
+      : 'This historical referral has not yet been linked to a CRM lead.'}
   </p>
 
   {selected.assignedToName && (
@@ -563,7 +622,65 @@ loadReferrals();
     </div>
   )}
 
-  <div className="relative mt-4">
+
+{selected.linkedLeadId ? (
+  <div className="mt-4 rounded-2xl border border-blue-200 bg-white p-4">
+    <p className="text-xs font-semibold text-gray-500">
+      Linked CRM Lead
+    </p>
+
+    <p className="mt-1 text-lg font-bold text-gray-900">
+      Lead #{selected.linkedLeadId}
+    </p>
+
+    {!selected.assignedToName && (
+      <p className="mt-1 text-sm text-amber-700">
+        Currently unassigned
+      </p>
+    )}
+
+    <a
+      href={`/leads/${selected.linkedLeadId}`}
+      className="mt-3 inline-block rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white"
+    >
+      View CRM Lead
+    </a>
+  </div>
+) : (
+  <>
+
+    {!selected.linkedLeadId &&
+      !selected.linkedProjectId &&
+      !selected.linkedMeetingId &&
+      !selected.rewardPaid &&
+      !selected.isHidden &&
+      ['REFERRED', 'CONTACTED', 'INTERESTED'].includes(
+        selected.status,
+      ) && (
+        <div className="mt-4 rounded-xl border border-green-200 bg-green-50 p-4">
+          <p className="text-sm font-semibold text-green-800">
+            Create Customer Reference Lead
+          </p>
+
+          <p className="mt-1 text-xs text-green-700">
+            Continue this referral directly through the Leads section.
+            Existing duplicate and reward protections apply.
+          </p>
+
+          <button
+            type="button"
+            disabled={convertingReferral}
+            onClick={convertHistoricalReferral}
+            className="mt-3 rounded-lg bg-green-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+          >
+            {convertingReferral
+              ? 'Creating Lead...'
+              : 'Convert to Lead'}
+          </button>
+        </div>
+      )}
+
+<div className="relative mt-4">
     <input
       placeholder="Search telecaller / telecalling assistant"
       value={assigneeSearch}
@@ -610,6 +727,9 @@ loadReferrals();
       </div>
     )}
   </div>
+  </>
+)}
+
 </div>
 
                   <div className="rounded-3xl bg-gray-50 p-5 lg:col-span-2">

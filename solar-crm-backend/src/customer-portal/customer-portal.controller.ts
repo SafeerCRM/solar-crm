@@ -206,10 +206,18 @@ restoreComplaint(
   );
 }
 
-  @Roles('OWNER', 'CUSTOMER_MANAGER', 'PROJECT_MANAGER', 'CUSTOMER')
+  @Roles('OWNER', 'CUSTOMER_MANAGER', 'PROJECT_MANAGER')
   @Post('referrals')
-  createReferral(@Body() body: any) {
-    return this.service.createReferral(body);
+  createReferral(
+    @Body() body: any,
+    @CurrentUser() user: any,
+  ) {
+    return this.service.createReferral(
+      body,
+      {
+        actor: user,
+      },
+    );
   }
 
   @Roles(
