@@ -998,7 +998,7 @@ if (
   !slaWorks.some(
     (work) =>
       work.workId === selectedWorkId &&
-      ['RUNNING', 'PAUSED'].includes(work.status),
+['RUNNING', 'PAUSED', 'COMPLETED'].includes(work.status),
   )
 ) {
   alert('कृपया पहले उस काम को चुनें जिसकी फोटो अपलोड कर रहे हैं।');
@@ -2019,8 +2019,8 @@ const selectedCleaningWorks = cleaningAssignments.filter(
   if (!works.length) return null;
 
   const availableWorks = works.filter((work) =>
-    ['RUNNING', 'PAUSED'].includes(work.status),
-  );
+  ['RUNNING', 'PAUSED', 'COMPLETED'].includes(work.status),
+);
 
   return (
     <div className="mt-3">
@@ -2055,8 +2055,8 @@ const selectedCleaningWorks = cleaningAssignments.filter(
 
       <p className="mt-2 text-xs text-gray-500">
         जिस काम की फोटो अपलोड कर रहे हैं, वही काम चुनें।
-        फोटो सफलतापूर्वक अपलोड होने पर उस काम की समय सीमा
-        रुक जाएगी।
+पूरे हो चुके काम की अतिरिक्त या सही फोटो भी अपलोड
+कर सकते हैं। इससे उसकी समय सीमा दोबारा शुरू नहीं होगी।
       </p>
     </div>
   );
@@ -2228,8 +2228,13 @@ const selectedCleaningWorks = cleaningAssignments.filter(
 
           <div className="mt-3 border-t pt-3">
             <p className="mb-2 text-xs font-semibold text-gray-600">
-              गलत फोटो है?
+              गलत फोटो है? नई सही फोटो चुनकर बदलें।
             </p>
+
+            <p className="mb-2 text-xs text-gray-500">
+  फोटो बदलने पर नई फोटो उसी काम और उसी फोटो के
+  प्रकार में सेव होगी। दोबारा काम चुनने की जरूरत नहीं है।
+</p>
 
             <input
               type="file"

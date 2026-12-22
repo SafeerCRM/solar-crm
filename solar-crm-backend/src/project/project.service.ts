@@ -59519,8 +59519,8 @@ if (
   slaWork.assignmentId !== assignmentId ||
   slaWork.projectId !== projectId ||
   slaWork.contractorId !== Number(assignment.contractorId) ||
-  assignment.status === ProjectContractorWorkStatus.REASSIGNED ||
-  !['RUNNING', 'PAUSED'].includes(slaWork.status)
+ assignment.status === ProjectContractorWorkStatus.REASSIGNED ||
+!['RUNNING', 'PAUSED', 'COMPLETED'].includes(slaWork.status)
 ) {
   throw new BadRequestException(
     'SLA work does not belong to this active contractor assignment',
