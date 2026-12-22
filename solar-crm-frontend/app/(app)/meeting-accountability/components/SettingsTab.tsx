@@ -71,7 +71,7 @@ type Option = {
   label: string;
 };
 
-const ACTIVATION_LOCKED = true;
+const ACTIVATION_LOCKED = false;
 
 const MEETING_OPTIONS: Option[] = [
   {

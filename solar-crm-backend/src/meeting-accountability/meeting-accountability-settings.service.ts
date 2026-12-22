@@ -5,7 +5,16 @@ import {
 } from '@nestjs/common';
 
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
+import { ModuleRef } from '@nestjs/core';
+
+import type {
+  MeetingCityConfigurationService as CityConfigurationServiceType,
+} from './meeting-city-configuration.service';
+
+import type {
+  WhatsappService as WhatsappServiceType,
+} from '../whatsapp/whatsapp.service';
 
 import {
   MeetingAccountabilitySettings,
@@ -22,6 +31,8 @@ export class MeetingAccountabilitySettingsService {
     @InjectRepository(MeetingAccountabilitySettings)
     private readonly settingsRepository:
       Repository<MeetingAccountabilitySettings>,
+
+    private readonly moduleRef: ModuleRef,
   ) {}
 
   private readonly settingsId = 1;
@@ -88,6 +99,8 @@ export class MeetingAccountabilitySettingsService {
           lock: { mode: 'pessimistic_write' },
         });
 
+        const previousSettings = { ...settings };
+
         const booleanFields = [
           'isEnabled',
           'autoAssignmentEnabled',
@@ -111,6 +124,53 @@ export class MeetingAccountabilitySettingsService {
             settings[field] = body[field];
           }
         }
+
+        // Allow safe shutdown without requiring external services.
+        const operationalFields = [
+          'autoAssignmentEnabled',
+          'whatsappResponseEnabled',
+          'notificationFailureEscalationEnabled',
+          'responseTimeoutPenaltyEnabled',
+          'invalidRejectionPenaltyEnabled',
+          'inactivityPenaltyEnabled',
+          'payrollIntegrationEnabled',
+        ] as const;
+
+        if (previousSettings.isEnabled && !settings.isEnabled) {
+          for (const field of operationalFields) {
+            settings[field] = false;
+          }
+        }
+
+        if (
+          previousSettings.whatsappResponseEnabled &&
+          !settings.whatsappResponseEnabled
+        ) {
+          settings.autoAssignmentEnabled = false;
+        }
+
+        if (
+          (previousSettings.autoAssignmentEnabled &&
+            !settings.autoAssignmentEnabled) ||
+          (previousSettings.whatsappResponseEnabled &&
+            !settings.whatsappResponseEnabled)
+        ) {
+          settings.notificationFailureEscalationEnabled = false;
+          settings.responseTimeoutPenaltyEnabled = false;
+          settings.invalidRejectionPenaltyEnabled = false;
+          settings.inactivityPenaltyEnabled = false;
+          settings.payrollIntegrationEnabled = false;
+        }
+
+        const deactivationOnly =
+          Object.keys(body).length > 0 &&
+          Object.entries(body).every(
+            ([key, value]) =>
+              (booleanFields as readonly string[]).includes(key) &&
+              value === false,
+          );
+
+        if (!deactivationOnly) {
 
         const timeFields = [
           'workingStartTime',
@@ -476,23 +536,22 @@ for (const field of penaltyRuleFields) {
   settings[field] = rule.id;
 }
 
-        // Production activation remains blocked until
-        // the complete workflow has been implemented.
-        if (
-          settings.isEnabled ||
-          settings.autoAssignmentEnabled ||
-          settings.whatsappResponseEnabled ||
-          settings.responseTimeoutPenaltyEnabled ||
-          settings.invalidRejectionPenaltyEnabled ||
-          settings.inactivityPenaltyEnabled ||
-          settings.payrollIntegrationEnabled ||
-          settings.notificationFailureEscalationEnabled ||
-          settings.performanceRatingEnabled
-        ) {
-          throw new BadRequestException(
-            'Meeting accountability activation is not available yet',
-          );
+        const activationRequested = operationalFields.some(
+          (field) =>
+            settings[field] && !previousSettings[field],
+        ) || (
+          settings.isEnabled && !previousSettings.isEnabled
+        );
+
+        await this.validateProductionActivation(
+          settings,
+          tx,
+          activationRequested,
+        );
+
         }
+
+
 
         const userId = Number(
           user?.id ||
@@ -579,6 +638,345 @@ for (const field of penaltyRuleFields) {
         rule.includeInPayroll,
     }));
 }
+
+
+  private async validateProductionActivation(
+    settings: MeetingAccountabilitySettings,
+    tx: EntityManager,
+    activationRequested: boolean,
+  ): Promise<void> {
+
+    const penaltyEnabled =
+      settings.responseTimeoutPenaltyEnabled ||
+      settings.invalidRejectionPenaltyEnabled ||
+      settings.inactivityPenaltyEnabled;
+
+    const workflowActive =
+      settings.isEnabled &&
+      settings.autoAssignmentEnabled &&
+      settings.whatsappResponseEnabled;
+
+    if (
+      !settings.isEnabled &&
+      (
+        settings.autoAssignmentEnabled ||
+        settings.whatsappResponseEnabled ||
+        settings.notificationFailureEscalationEnabled ||
+        penaltyEnabled ||
+        settings.payrollIntegrationEnabled
+      )
+    ) {
+      throw new BadRequestException(
+        'Enable Meeting Accountability before enabling its automation features.',
+      );
+    }
+
+    if (
+      settings.autoAssignmentEnabled &&
+      !settings.whatsappResponseEnabled
+    ) {
+      throw new BadRequestException(
+        'Automatic assignment requires WhatsApp Accept / Reject responses.',
+      );
+    }
+
+    if (
+      (
+        settings.notificationFailureEscalationEnabled ||
+        penaltyEnabled ||
+        settings.payrollIntegrationEnabled
+      ) &&
+      !workflowActive
+    ) {
+      throw new BadRequestException(
+        'Enable Meeting Accountability, Automatic Assignment and WhatsApp Responses first.',
+      );
+    }
+
+    if (
+      settings.payrollIntegrationEnabled &&
+      !penaltyEnabled
+    ) {
+      throw new BadRequestException(
+        'Enable at least one Meeting Accountability penalty before payroll integration.',
+      );
+    }
+
+    const penaltyChecks = [
+      {
+        enabled: settings.responseTimeoutPenaltyEnabled,
+        amount: settings.responseTimeoutPenaltyAmount,
+        ruleId: settings.responseTimeoutStaffPenaltyRuleId,
+        label: 'No Response',
+      },
+      {
+        enabled: settings.invalidRejectionPenaltyEnabled,
+        amount: settings.invalidRejectionPenaltyAmount,
+        ruleId: settings.invalidRejectionStaffPenaltyRuleId,
+        label: 'Invalid Rejection',
+      },
+      {
+        enabled: settings.inactivityPenaltyEnabled,
+        amount: settings.inactivityPenaltyAmount,
+        ruleId: settings.inactivityStaffPenaltyRuleId,
+        label: 'Daily Inactivity',
+      },
+    ];
+
+    const usedRuleIds = new Set<number>();
+
+    for (const penalty of penaltyChecks) {
+      if (!penalty.enabled) continue;
+
+      const amount = Number(penalty.amount);
+
+      if (!Number.isFinite(amount) || amount <= 0) {
+        throw new BadRequestException(
+          `${penalty.label}: configure a positive penalty amount first.`,
+        );
+      }
+
+      if (!settings.payrollIntegrationEnabled) {
+        continue;
+      }
+
+      const ruleId = Number(penalty.ruleId);
+
+      if (!Number.isSafeInteger(ruleId) || ruleId <= 0) {
+        throw new BadRequestException(
+          `${penalty.label}: select an active Staff penalty rule.`,
+        );
+      }
+
+      if (usedRuleIds.has(ruleId)) {
+        throw new BadRequestException(
+          'Use separate Staff penalty rules for each enabled penalty type.',
+        );
+      }
+
+      usedRuleIds.add(ruleId);
+
+      const rule = await tx.getRepository(PenaltyRule).findOne({
+        where: {
+          id: ruleId,
+          isActive: true,
+          isHidden: false,
+        },
+      });
+
+      if (
+        !rule ||
+        rule.calculationType !== PenaltyCalculationType.MANUAL ||
+        !rule.includeInPayroll ||
+        !rule.requiresApproval
+      ) {
+        throw new BadRequestException(
+          `${penalty.label}: Staff penalty rule must be active, MANUAL, payroll-enabled and require approval.`,
+        );
+      }
+
+      const roles = Array.isArray(rule.applicableRoles)
+        ? rule.applicableRoles.map(
+            (role) => String(role).trim().toUpperCase(),
+          )
+        : [];
+
+      if (
+        roles.length > 0 &&
+        !roles.includes('MEETING_MANAGER')
+      ) {
+        throw new BadRequestException(
+          `${penalty.label}: Staff penalty rule must apply to Meeting Managers.`,
+        );
+      }
+    }
+
+    if (
+      !activationRequested ||
+      !settings.isEnabled ||
+      !settings.whatsappResponseEnabled
+    ) {
+      return;
+    }
+
+    // Resolve at runtime to avoid circular constructor dependencies.
+    const { MeetingCityConfigurationService } =
+      require('./meeting-city-configuration.service') as {
+        MeetingCityConfigurationService:
+          typeof CityConfigurationServiceType;
+      };
+
+    const cityService = this.moduleRef.get(
+      MeetingCityConfigurationService,
+      { strict: false },
+    );
+
+    const managers = await cityService.getManagers(tx);
+
+    const readyManagers = managers.filter(
+      (manager) =>
+        manager.isReady &&
+        manager.priorities.length > 0,
+    );
+
+    if (!readyManagers.length) {
+      throw new BadRequestException(
+        'No eligible Meeting Manager is configured. Complete user, staff, mobile and city-priority configuration first.',
+      );
+    }
+
+    const readyCities = new Set<string>();
+
+    for (const manager of readyManagers) {
+      for (const priority of manager.priorities) {
+        readyCities.add(priority.cityKey);
+      }
+    }
+
+    if (settings.autoAssignmentEnabled) {
+
+      const locations = await tx.query(`
+        SELECT
+          sl.id AS "serviceLocationId",
+          t.name AS "tehsilName",
+          d.name AS "districtName",
+          m.city_key AS "cityKey"
+        FROM public.crm_service_location sl
+        JOIN public.crm_location_tehsil t
+          ON t.code = sl.tehsil_code
+        JOIN public.crm_location_district d
+          ON d.code = t.district_code
+        LEFT JOIN public.meeting_service_location_mapping m
+          ON m.service_location_id = sl.id
+          AND m.is_active = true
+          AND (
+            m.place_id IS NULL
+            OR EXISTS (
+              SELECT 1
+              FROM public.crm_location_place p
+              WHERE p.id = m.place_id
+                AND p.is_active = true
+                AND p.tehsil_code = sl.tehsil_code
+            )
+          )
+        WHERE sl.is_active = true
+        ORDER BY sl.id, m.id
+      `);
+
+      if (!locations.length) {
+        throw new BadRequestException(
+          'Configure at least one active service location in Branch Settings.',
+        );
+      }
+
+      const locationReadiness = new Map<
+        number,
+        { label: string; ready: boolean }
+      >();
+
+      for (const location of locations) {
+        const id = Number(location.serviceLocationId);
+
+        const entry = locationReadiness.get(id) || {
+          label: `${location.tehsilName}, ${location.districtName}`,
+          ready: false,
+        };
+
+        if (
+          location.cityKey &&
+          readyCities.has(location.cityKey)
+        ) {
+          entry.ready = true;
+        }
+
+        locationReadiness.set(id, entry);
+      }
+
+      const unavailable = [...locationReadiness.values()]
+        .filter((location) => !location.ready)
+        .map((location) => location.label);
+
+      if (unavailable.length > 0) {
+        throw new BadRequestException(
+          'Configure geographical mappings and eligible Meeting Managers for: ' +
+          unavailable.join(', '),
+        );
+      }
+    }
+
+    const automationRows = await tx.query(`
+      SELECT
+        "isEnabled",
+        "templateName",
+        "templateLanguage"
+      FROM public.whatsapp_automation
+      WHERE "automationKey" =
+        'MEETING_MANAGER_ASSIGNMENT_RESPONSE'
+      FOR SHARE
+    `);
+
+    const automation = automationRows[0];
+
+    if (
+      !automation ||
+      !automation.isEnabled ||
+      automation.templateName !==
+        'meeting_manager_assignment_v2_hi' ||
+      automation.templateLanguage !== 'hi'
+    ) {
+      throw new BadRequestException(
+        'Enable the Meeting Manager Assignment - Accept / Reject automation in WhatsApp Automation first.',
+      );
+    }
+
+    if (
+      !process.env.WHATSAPP_ACCESS_TOKEN ||
+      !process.env.WHATSAPP_PHONE_NUMBER_ID
+    ) {
+      throw new BadRequestException(
+        'Production WhatsApp credentials are not configured.',
+      );
+    }
+
+    const { WhatsappService } =
+      require('../whatsapp/whatsapp.service') as {
+        WhatsappService: typeof WhatsappServiceType;
+      };
+
+    const whatsappService = this.moduleRef.get(
+      WhatsappService,
+      { strict: false },
+    );
+
+    const restrictedManagers: string[] = [];
+
+    for (const manager of readyManagers) {
+      const readiness =
+        whatsappService.checkAutomationRolloutRecipient(
+          manager.mobileNumber,
+        );
+
+      if (
+        !readiness.globalAutomationsEnabled ||
+        readiness.sendMode !== 'PRODUCTION'
+      ) {
+        throw new BadRequestException(
+          'Global WhatsApp production automation is not enabled.',
+        );
+      }
+
+      if (!readiness.recipientAllowed) {
+        restrictedManagers.push(manager.managerName);
+      }
+    }
+
+    if (restrictedManagers.length > 0) {
+      throw new BadRequestException(
+        'WhatsApp rollout restricts these Meeting Managers: ' +
+        restrictedManagers.join(', '),
+      );
+    }
+  }
 
   private parseNumber(
     input: unknown,
