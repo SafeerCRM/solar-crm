@@ -1414,6 +1414,8 @@ solarFranchisePhone: '',
 const [receivePaymentForms, setReceivePaymentForms] =
   useState<Record<number, {
     receivedAmount: string;
+    allocationType?: string;
+    marginMoneyReceived?: string;
     paymentMode: string;
     transactionId: string;
     remarks: string;
@@ -3895,13 +3897,15 @@ const createPaymentInstallment = async () => {
 
 const updateReceivePaymentForm = (
   installmentId: number,
-  field: 'receivedAmount' | 'paymentMode' | 'transactionId' | 'remarks',
+  field: 'receivedAmount' | 'paymentMode' | 'transactionId' | 'remarks' | 'allocationType' | 'marginMoneyReceived',
   value: string,
 ) => {
   setReceivePaymentForms((prev) => ({
     ...prev,
     [installmentId]: {
       receivedAmount: prev[installmentId]?.receivedAmount || '',
+      allocationType: prev[installmentId]?.allocationType || '',
+      marginMoneyReceived: prev[installmentId]?.marginMoneyReceived || '',
       paymentMode: prev[installmentId]?.paymentMode || '',
       transactionId: prev[installmentId]?.transactionId || '',
       remarks: prev[installmentId]?.remarks || '',
@@ -3918,6 +3922,68 @@ const receivePayment = async (installmentId: number) => {
     return;
   }
 
+
+  const {
+    allocationType,
+    marginMoneyReceived: marginInput,
+    ...paymentPayload
+  } = form;
+
+  let payload: Record<string, unknown> = {
+    ...paymentPayload,
+  };
+
+  if (canAllocateLoanPayment) {
+    const toPaise = (value: string): number => {
+      if (!/^\d+(\.\d{1,2})?$/.test(value.trim())) {
+        return NaN;
+      }
+
+      const paise = Math.round(Number(value) * 100);
+
+      return Number.isSafeInteger(paise)
+        ? paise
+        : NaN;
+    };
+
+    const totalPaise = toPaise(form.receivedAmount);
+
+    if (!Number.isSafeInteger(totalPaise) || totalPaise <= 0) {
+      alert('Enter a valid received amount with up to two decimal places');
+      return;
+    }
+
+    let marginPaise = 0;
+    let loanPaise = 0;
+
+    if (allocationType === 'MARGIN') {
+      marginPaise = totalPaise;
+    } else if (allocationType === 'LOAN') {
+      loanPaise = totalPaise;
+    } else if (allocationType === 'COMBINED') {
+      marginPaise = toPaise(marginInput || '');
+      loanPaise = totalPaise - marginPaise;
+
+      if (
+        !Number.isSafeInteger(marginPaise) ||
+        marginPaise <= 0 ||
+        loanPaise <= 0
+      ) {
+        alert('Enter a valid margin amount smaller than the total received amount');
+        return;
+      }
+    } else {
+      alert('Please select payment allocation type');
+      return;
+    }
+
+    payload = {
+      ...paymentPayload,
+      marginMoneyReceived: marginPaise / 100,
+      loanAmountReceived: loanPaise / 100,
+    };
+  }
+
   try {
     setReceivingPaymentId(installmentId);
 
@@ -3925,7 +3991,7 @@ const receivePayment = async (installmentId: number) => {
 
     await axios.post(
       `${API_BASE_URL}/project/payment-collection/installments/${installmentId}/receive`,
-      form,
+      payload,
       {
         headers: token
           ? {
@@ -5343,6 +5409,10 @@ const canManagePayment = hasRole([
   'ACCOUNT_MANAGER',
   'SOLAR_FRANCHISE',
 ]);
+
+const canAllocateLoanPayment =
+  project?.projectType === 'LOAN' &&
+  hasRole(['OWNER', 'ACCOUNT_MANAGER']);
 
 const canApprovePayment = hasRole([
   'OWNER',
@@ -12441,6 +12511,31 @@ if (!canViewLagatProfitability) {
               ).toLocaleString('en-IN')}
             </p>
 
+
+            {project?.projectType === 'LOAN' && (
+              receipt.marginMoneyReceived != null &&
+              receipt.loanAmountReceived != null ? (
+                <div className="my-2 grid grid-cols-2 gap-2 rounded-lg bg-blue-50 p-2 text-xs">
+                  <div>
+                    <p className="text-gray-500">Margin Money</p>
+                    <p className="font-semibold text-blue-800">
+                      ₹{Number(receipt.marginMoneyReceived).toLocaleString('en-IN')}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-gray-500">Loan Amount</p>
+                    <p className="font-semibold text-purple-800">
+                      ₹{Number(receipt.loanAmountReceived).toLocaleString('en-IN')}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <p className="my-1 text-xs text-amber-700">
+                  Payment allocation not recorded
+                </p>
+              )
+            )}
+
             <p className="text-xs text-gray-500">
               Date:{' '}
               {receipt.paymentDate
@@ -12581,6 +12676,75 @@ if (!canViewLagatProfitability) {
         }
         className="rounded-xl border p-3"
       />
+
+
+      {canAllocateLoanPayment && (
+        <div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50 p-3">
+          <p className="text-sm font-bold text-blue-900">
+            Loan Payment Allocation
+          </p>
+
+          <select
+            value={receivePaymentForms[item.id]?.allocationType || ''}
+            onChange={(e) =>
+              updateReceivePaymentForm(
+                item.id,
+                'allocationType',
+                e.target.value,
+              )
+            }
+            className="w-full rounded-xl border bg-white p-3 text-sm"
+          >
+            <option value="">Select Payment Allocation</option>
+            <option value="MARGIN">Margin Money Only</option>
+            <option value="LOAN">Loan Amount Only</option>
+            <option value="COMBINED">Margin Money + Loan Amount</option>
+          </select>
+
+          {receivePaymentForms[item.id]?.allocationType === 'COMBINED' && (
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-gray-700">
+                Margin Money Received (₹)
+              </label>
+
+              <input
+                type="number"
+                min="0.01"
+                step="0.01"
+                placeholder="Enter margin money"
+                value={receivePaymentForms[item.id]?.marginMoneyReceived || ''}
+                onChange={(e) =>
+                  updateReceivePaymentForm(
+                    item.id,
+                    'marginMoneyReceived',
+                    e.target.value,
+                  )
+                }
+                className="w-full rounded-xl border bg-white p-3"
+              />
+
+              <div className="rounded-lg bg-white p-3 text-sm">
+                <p className="text-xs text-gray-500">
+                  Loan Amount Received (Calculated)
+                </p>
+                <p className="mt-1 font-bold text-blue-800">
+                  ₹{(
+                    Number(receivePaymentForms[item.id]?.receivedAmount || 0) -
+                    Number(receivePaymentForms[item.id]?.marginMoneyReceived || 0)
+                  ).toLocaleString('en-IN', {
+                    maximumFractionDigits: 2,
+                  })}
+                </p>
+              </div>
+            </div>
+          )}
+
+          <p className="text-xs text-blue-800">
+            Allocation is recorded against this payment receipt only.
+            Previous payments remain unchanged.
+          </p>
+        </div>
+      )}
 
       <select
         value={

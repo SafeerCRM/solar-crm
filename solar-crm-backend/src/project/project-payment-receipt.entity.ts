@@ -20,6 +20,15 @@ export class ProjectPaymentReceipt {
   @Column({ type: 'numeric', default: 0 })
   receivedAmount: number;
 
+  // Optional allocation for loan project payment receipts.
+  // NULL values preserve historical and unclassified payments.
+  @Column({ type: 'numeric', nullable: true })
+  marginMoneyReceived?: number | null;
+
+  @Column({ type: 'numeric', nullable: true })
+  loanAmountReceived?: number | null;
+
+
   @Column({ type: 'timestamp', nullable: true })
   paymentDate: Date;
 

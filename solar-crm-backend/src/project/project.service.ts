@@ -6416,6 +6416,56 @@ const electricityDetails = projectIds.length
     })
   : [];
 
+
+const approvedInstallmentIds = paymentInstallments
+  .filter(
+    (payment) =>
+      payment.isHidden !== true &&
+      String(payment.approvalStatus || '') === 'APPROVED',
+  )
+  .map((payment) => Number(payment.id));
+
+const loanProjectIds = data
+  .filter((project) => project.projectType === ProjectType.LOAN)
+  .map((project) => Number(project.id));
+
+const allocatedReceiptRows =
+  approvedInstallmentIds.length && loanProjectIds.length
+    ? await this.projectPaymentReceiptRepository
+        .createQueryBuilder('receipt')
+        .select('receipt.projectId', 'projectId')
+        .addSelect(
+          'SUM(receipt.marginMoneyReceived)',
+          'marginReceived',
+        )
+        .addSelect(
+          'SUM(receipt.loanAmountReceived)',
+          'loanReceived',
+        )
+        .where('receipt.projectId IN (:...loanProjectIds)', {
+          loanProjectIds,
+        })
+        .andWhere(
+          'receipt.installmentId IN (:...approvedInstallmentIds)',
+          { approvedInstallmentIds },
+        )
+        .andWhere('COALESCE(receipt.isHidden, false) = false')
+        .andWhere('receipt.marginMoneyReceived IS NOT NULL')
+        .andWhere('receipt.loanAmountReceived IS NOT NULL')
+        .groupBy('receipt.projectId')
+        .getRawMany()
+    : [];
+
+const loanAllocationMap = new Map(
+  allocatedReceiptRows.map((row) => [
+    Number(row.projectId),
+    {
+      marginReceived: Number(row.marginReceived || 0),
+      loanReceived: Number(row.loanReceived || 0),
+    },
+  ]),
+);
+
 const enrichedData = await Promise.all(
   data.map(async (project) => {
   const projectActivities =
@@ -6569,7 +6619,57 @@ const nextPendingActivity =
         )
       : 0;
 
-      const paymentThresholdReached =
+
+const allocation = loanAllocationMap.get(Number(project.id));
+
+const marginReceived = allocation?.marginReceived || 0;
+const loanReceived = allocation?.loanReceived || 0;
+
+const marginTarget = Number(project.marginMoney || 0);
+const loanTarget = Number(project.loanAmount || 0);
+
+const componentPercentage = (
+  received: number,
+  target: number,
+): number | null =>
+  target > 0
+    ? Math.round((received / target) * 10000) / 100
+    : null;
+
+const allocatedAmount =
+  Math.round((marginReceived + loanReceived) * 100) / 100;
+
+const allocationDifference =
+  Math.round(
+    (approvedReceivedAmount - allocatedAmount) * 100,
+  ) / 100;
+
+const loanPaymentSummary =
+  project.projectType === ProjectType.LOAN
+    ? {
+        marginMoney: {
+          targetAmount: marginTarget,
+          receivedAmount: marginReceived,
+          percentage: componentPercentage(
+            marginReceived,
+            marginTarget,
+          ),
+        },
+        loanAmount: {
+          targetAmount: loanTarget,
+          receivedAmount: loanReceived,
+          percentage: componentPercentage(
+            loanReceived,
+            loanTarget,
+          ),
+        },
+        allocatedAmount,
+        unclassifiedAmount: Math.max(allocationDifference, 0),
+        reconciliationRequired: allocationDifference < 0,
+      }
+    : null;
+
+const paymentThresholdReached =
   minPaymentPercentage !== null &&
   minPaymentPercentage > 0
     ? await this.getProjectPaymentThresholdReachedDate(
@@ -6613,6 +6713,8 @@ const nextPendingActivity =
     latestCompletedActivity,
     nextPendingActivity,
   },
+
+  loanPaymentSummary,
 
   paymentSummary: {
     totalAmount: projectTotalAmount,
@@ -20720,6 +20822,14 @@ projectStatus:
   .map((receipt) => ({
     id: receipt.id,
     receivedAmount: Number(receipt.receivedAmount || 0),
+    marginMoneyReceived:
+      receipt.marginMoneyReceived == null
+        ? null
+        : Number(receipt.marginMoneyReceived),
+    loanAmountReceived:
+      receipt.loanAmountReceived == null
+        ? null
+        : Number(receipt.loanAmountReceived),
     paymentDate: receipt.paymentDate,
     paymentMode: receipt.paymentMode,
     transactionId: receipt.transactionId,
@@ -21128,10 +21238,17 @@ async updatePaymentInstallment(
 ) {
   this.assertOwnerOnly(currentUser);
 
-  const installment =
-    await this.projectPaymentInstallmentRepository.findOne({
-      where: { id: installmentId },
-    });
+  const { savedInstallment, previousInstallmentRemarks } =
+    await this.projectPaymentInstallmentRepository.manager.transaction(
+      async (manager) => {
+        const installmentRepository =
+          manager.getRepository(ProjectPaymentInstallment);
+
+        const installment =
+          await installmentRepository.findOne({
+            where: { id: installmentId },
+            lock: { mode: 'pessimistic_write' },
+          });
 
   if (!installment) {
     throw new NotFoundException('Payment installment not found');
@@ -21144,7 +21261,7 @@ async updatePaymentInstallment(
 
   const newAmount = Number(body?.amount || installment.amount || 0);
 
-  if (!newAmount || newAmount <= 0) {
+  if (!Number.isFinite(newAmount) || newAmount <= 0) {
     throw new BadRequestException('Valid amount is required');
   }
 
@@ -21171,9 +21288,16 @@ async updatePaymentInstallment(
   }
 
   const savedInstallment =
-  await this.projectPaymentInstallmentRepository.save(
+  await installmentRepository.save(
     installment,
   );
+
+        return {
+          savedInstallment,
+          previousInstallmentRemarks,
+        };
+      },
+    );
 
 const currentInstallmentRemarks =
   String(
@@ -21882,6 +22006,12 @@ async receivePaymentInstallment(
         );
       }
 
+      if (installment.isHidden === true) {
+        throw new BadRequestException(
+          'Hidden payment installment cannot receive payment',
+        );
+      }
+
       const currentPaid =
         Number(
           installment.paidAmount ||
@@ -22012,7 +22142,99 @@ async receivePaymentInstallment(
        * Financial receipt is written through
        * the transaction-scoped repository.
        */
-      const paymentReceipt =
+
+        // Loan payment allocation is optional for existing
+        // collection workflows and mandatory when supplied.
+        let marginMoneyReceived: number | null = null;
+        let loanAmountReceived: number | null = null;
+
+        const hasAllocation =
+          body?.marginMoneyReceived !== undefined ||
+          body?.loanAmountReceived !== undefined;
+
+        const canAllocate =
+          roles.includes('OWNER') ||
+          roles.includes('ACCOUNT_MANAGER');
+
+        if (hasAllocation && !canAllocate) {
+          throw new ForbiddenException(
+            'Only Owner or Account Manager can allocate loan payments',
+          );
+        }
+
+        const allocationProject = canAllocate
+          ? await projectRepository.findOne({
+              where: {
+                id: Number(installment.projectId),
+              },
+            })
+          : null;
+
+        if (canAllocate && !allocationProject) {
+          throw new NotFoundException('Project not found');
+        }
+
+        const requiresLoanAllocation =
+          canAllocate &&
+          allocationProject?.projectType === ProjectType.LOAN;
+
+        if (requiresLoanAllocation && !hasAllocation) {
+          throw new BadRequestException(
+            'Payment allocation is required for loan projects',
+          );
+        }
+
+        if (hasAllocation) {
+          if (allocationProject?.projectType !== ProjectType.LOAN) {
+            throw new BadRequestException(
+              'Payment allocation is available only for loan projects',
+            );
+          }
+
+          const toPaise = (value: unknown): number => {
+            if (
+              typeof value !== 'number' &&
+              typeof value !== 'string'
+            ) {
+              throw new BadRequestException(
+                'Both allocation amounts are required',
+              );
+            }
+
+            const text = String(value).trim();
+
+            if (!/^\d+(\.\d{1,2})?$/.test(text)) {
+              throw new BadRequestException(
+                'Allocation amounts must be non-negative with up to two decimal places',
+              );
+            }
+
+            const paise = Math.round(Number(text) * 100);
+
+            if (!Number.isSafeInteger(paise) || paise < 0) {
+              throw new BadRequestException(
+                'Invalid allocation amount',
+              );
+            }
+
+            return paise;
+          };
+
+          const marginPaise = toPaise(body.marginMoneyReceived);
+          const loanPaise = toPaise(body.loanAmountReceived);
+          const receivedPaise = toPaise(receivedAmount);
+
+          if (marginPaise + loanPaise !== receivedPaise) {
+            throw new BadRequestException(
+              'Margin money and loan amount must equal the received amount',
+            );
+          }
+
+          marginMoneyReceived = marginPaise / 100;
+          loanAmountReceived = loanPaise / 100;
+        }
+
+        const paymentReceipt =
         receiptRepository.create({
           projectId:
             Number(
@@ -22025,6 +22247,8 @@ async receivePaymentInstallment(
             ),
 
           receivedAmount,
+          marginMoneyReceived,
+          loanAmountReceived,
 
           paymentDate,
 
@@ -22541,10 +22765,25 @@ async updatePaymentEntry(
 ) {
   this.assertOwnerOnly(currentUser);
 
-  const installment =
-    await this.projectPaymentInstallmentRepository.findOne({
-      where: { id: installmentId },
-    });
+  const { saved, previousPaymentRemarks } =
+    await this.projectPaymentInstallmentRepository.manager.transaction(
+      async (manager) => {
+        const installmentRepository =
+          manager.getRepository(ProjectPaymentInstallment);
+
+        const receiptRepository =
+          manager.getRepository(ProjectPaymentReceipt);
+
+        const ledgerRepository =
+          manager.getRepository(
+            this.projectPartyLedgerRepository.target,
+          );
+
+        const installment =
+          await installmentRepository.findOne({
+            where: { id: installmentId },
+            lock: { mode: 'pessimistic_write' },
+          });
 
   if (!installment) {
     throw new NotFoundException('Payment installment not found');
@@ -22570,7 +22809,30 @@ async updatePaymentEntry(
     );
   }
 
-  installment.paidAmount = newPaidAmount;
+  if (!Number.isFinite(newPaidAmount)) {
+      throw new BadRequestException('Invalid paid amount');
+    }
+
+    if (newPaidAmount !== Number(installment.paidAmount || 0)) {
+      const classifiedReceiptCount =
+        await receiptRepository
+          .createQueryBuilder('receipt')
+          .where('receipt.installmentId = :installmentId', {
+            installmentId,
+          })
+          .andWhere(
+            '(receipt.marginMoneyReceived IS NOT NULL OR receipt.loanAmountReceived IS NOT NULL)',
+          )
+          .getCount();
+
+      if (classifiedReceiptCount > 0) {
+        throw new BadRequestException(
+          'Paid amount cannot be changed directly because this installment contains classified loan payment receipts',
+        );
+      }
+    }
+
+    installment.paidAmount = newPaidAmount;
   installment.pendingAmount = totalAmount - newPaidAmount;
 
   installment.paymentMode =
@@ -22596,10 +22858,10 @@ async updatePaymentEntry(
   }
 
   const saved =
-    await this.projectPaymentInstallmentRepository.save(installment);
+    await installmentRepository.save(installment);
 
   const existingLedger =
-    await this.projectPartyLedgerRepository.findOne({
+    await ledgerRepository.findOne({
       where: {
         sourceType: ProjectLedgerSourceType.CUSTOMER_PAYMENT,
         sourceId: saved.id,
@@ -22616,8 +22878,12 @@ async updatePaymentEntry(
       saved.remarks ||
       `Updated payment for ${saved.label || 'installment'}`;
 
-    await this.projectPartyLedgerRepository.save(existingLedger);
+    await ledgerRepository.save(existingLedger);
   }
+
+        return { saved, previousPaymentRemarks };
+      },
+    );
 
   const currentPaymentRemarks =
   String(
@@ -22692,101 +22958,194 @@ async approvePaymentInstallment(
   body: any,
   currentUser: any,
 ) {
-  const installment =
-    await this.projectPaymentInstallmentRepository.findOne({
-      where: { id: installmentId },
+  const approvalResult =
+    await this.dataSource.transaction(async (manager) => {
+      const installmentRepository =
+        manager.getRepository(ProjectPaymentInstallment);
+
+      const receiptRepository =
+        manager.getRepository(ProjectPaymentReceipt);
+
+      const projectRepository =
+        manager.getRepository(Project);
+
+      const ledgerRepository =
+        manager.getRepository(ProjectPartyLedger);
+
+      const installment =
+        await installmentRepository.findOne({
+          where: { id: installmentId },
+          lock: { mode: 'pessimistic_write' },
+        });
+
+      if (!installment) {
+        throw new NotFoundException(
+          'Payment installment not found',
+        );
+      }
+
+      if (installment.isHidden === true) {
+        throw new BadRequestException(
+          'Hidden payment installment cannot be approved',
+        );
+      }
+
+      if (installment.approvalStatus === 'APPROVED') {
+        return {
+          alreadyApproved: true,
+          savedInstallment: installment,
+          paymentReceipts: [] as ProjectPaymentReceipt[],
+        };
+      }
+
+      installment.approvalStatus = 'APPROVED';
+      installment.approvedBy =
+        currentUser?.id || currentUser?.userId || null;
+      installment.approvedByName = currentUser?.name || '';
+      installment.approvedAt = new Date();
+      installment.approvalNote =
+        body?.approvalNote || 'Payment approved';
+
+      const savedInstallment =
+        await installmentRepository.save(installment);
+
+      const paymentReceipts =
+        await receiptRepository.find({
+          where: {
+            installmentId: Number(savedInstallment.id),
+            isHidden: false,
+          },
+          order: { id: 'ASC' },
+        });
+
+        const project =
+          await projectRepository.findOne({
+            where: {
+              id: Number(
+                savedInstallment.projectId,
+              ),
+            },
+          });
+
+        const existingLedger =
+          await ledgerRepository.findOne({
+            where: {
+              sourceType:
+                ProjectLedgerSourceType.CUSTOMER_PAYMENT,
+
+              sourceId:
+                Number(
+                  savedInstallment.id,
+                ),
+
+              entryType:
+                ProjectLedgerEntryType.CREDIT,
+
+              isHidden:
+                false,
+            } as any,
+          });
+
+        const paidAmount =
+          Number(
+            savedInstallment.paidAmount ||
+              0,
+          );
+
+        const ledgerRemarks =
+          `Customer payment approved - ${String(
+            savedInstallment.label ||
+              '',
+          ).replaceAll('_', ' ')}`;
+
+        if (
+          existingLedger
+        ) {
+          existingLedger.amount =
+            paidAmount;
+
+          existingLedger.remarks =
+            ledgerRemarks;
+
+          await ledgerRepository.save(
+            existingLedger,
+          );
+        } else {
+          const ledgerEntry =
+            ledgerRepository.create({
+              partyId:
+                Number(
+                  (project as any)
+                    ?.customerId ||
+                    0,
+                ) || undefined,
+
+              partyName:
+                (project as any)
+                  ?.customerName ||
+                `Project #${savedInstallment.projectId}`,
+
+              partyType:
+                'CUSTOMER',
+
+              projectId:
+                Number(
+                  savedInstallment.projectId,
+                ),
+
+              entryType:
+                ProjectLedgerEntryType.CREDIT,
+
+              sourceType:
+                ProjectLedgerSourceType.CUSTOMER_PAYMENT,
+
+              sourceId:
+                Number(
+                  savedInstallment.id,
+                ),
+
+              amount:
+                paidAmount,
+
+              remarks:
+                ledgerRemarks,
+
+              createdBy:
+                currentUser?.id ||
+                currentUser?.userId ||
+                undefined,
+
+              createdByName:
+                currentUser?.name ||
+                '',
+            } as Partial<ProjectPartyLedger>);
+
+          await ledgerRepository.save(
+            ledgerEntry,
+          );
+        }
+
+      return {
+        alreadyApproved: false,
+        savedInstallment,
+        paymentReceipts,
+      };
     });
 
-  if (!installment) {
-    throw new NotFoundException('Payment installment not found');
-  }
+  const {
+    alreadyApproved,
+    savedInstallment,
+    paymentReceipts,
+  } = approvalResult;
 
-  if (installment.approvalStatus === 'APPROVED') {
+  if (alreadyApproved) {
     return {
       message: 'Payment already approved',
-      installment,
+      installment: savedInstallment,
     };
   }
 
-  installment.approvalStatus = 'APPROVED';
-  installment.approvedBy =
-    currentUser?.id || currentUser?.userId || null;
-  installment.approvedByName = currentUser?.name || '';
-  installment.approvedAt = new Date();
-  installment.approvalNote =
-    body?.approvalNote || 'Payment approved';
-
-  const savedInstallment =
-  await this.projectPaymentInstallmentRepository.save(
-    installment,
-  );
-
-/*
- * A payment may originally have been recorded as PENDING
- * and become financially approved only when its installment
- * is approved.
- *
- * Keep the existing receipt approvalStatus untouched.
- * We only load the individual receipt rows here so each
- * genuine received amount can get its own confirmation.
- */
-const paymentReceipts =
-  await this.projectPaymentReceiptRepository.find({
-    where: {
-      installmentId:
-        Number(savedInstallment.id),
-      isHidden: false,
-    },
-    order: {
-      id: 'ASC',
-    },
-  });
-
-await this.postCustomerPaymentInstallmentLedger(
-  savedInstallment,
-  currentUser,
-);
-
-  const existingLedger =
-    await this.projectPartyLedgerRepository.findOne({
-      where: {
-        sourceType:
-          ProjectLedgerSourceType.CUSTOMER_PAYMENT,
-        sourceId: savedInstallment.id,
-        isHidden: false,
-      },
-    });
-
-  if (!existingLedger) {
-    const project =
-      await this.projectRepository.findOne({
-        where: {
-          id: Number(savedInstallment.projectId),
-        },
-      });
-
-    await this.projectPartyLedgerRepository.save(
-      this.projectPartyLedgerRepository.create({
-        partyId: undefined,
-        partyName: project?.customerName || 'Customer',
-        partyType: 'CUSTOMER',
-        projectId: Number(savedInstallment.projectId),
-        entryType: ProjectLedgerEntryType.CREDIT,
-        sourceType:
-          ProjectLedgerSourceType.CUSTOMER_PAYMENT,
-        sourceId: savedInstallment.id,
-        amount: Number(savedInstallment.paidAmount || 0),
-        remarks:
-          savedInstallment.remarks ||
-          `Approved payment for ${savedInstallment.label || 'installment'}`,
-        createdBy:
-          currentUser?.id || currentUser?.userId || null,
-        createdByName: currentUser?.name || '',
-      } as Partial<ProjectPartyLedger>),
-    );
-  }
-
-  await this.syncSolarMitraPayoutEligibility(
+await this.syncSolarMitraPayoutEligibility(
   Number(savedInstallment.projectId),
 );
 
@@ -22820,10 +23179,16 @@ async rejectPaymentInstallment(
   body: any,
   currentUser: any,
 ) {
-  const installment =
-    await this.projectPaymentInstallmentRepository.findOne({
-      where: { id: installmentId },
-    });
+  return this.projectPaymentInstallmentRepository.manager.transaction(
+    async (manager) => {
+        const installmentRepository =
+          manager.getRepository(ProjectPaymentInstallment);
+
+        const installment =
+          await installmentRepository.findOne({
+            where: { id: installmentId },
+            lock: { mode: 'pessimistic_write' },
+          });
 
   if (!installment) {
     throw new NotFoundException('Payment installment not found');
@@ -22837,14 +23202,16 @@ async rejectPaymentInstallment(
   installment.approvalNote =
     body?.approvalNote || 'Payment rejected';
 
-  await this.projectPaymentInstallmentRepository.save(
+  await installmentRepository.save(
     installment,
   );
 
-  return {
-    message: 'Payment rejected successfully',
-    installment,
-  };
+      return {
+        message: 'Payment rejected successfully',
+        installment,
+      };
+    },
+  );
 }
 
 private getComputedPaymentStatus(
@@ -31911,10 +32278,19 @@ async hidePaymentInstallment(
     );
   }
 
-  const installment =
-    await this.projectPaymentInstallmentRepository.findOne({
-      where: { id: installmentId },
-    });
+  return this.projectPaymentInstallmentRepository.manager.transaction(
+    async (manager) => {
+        const ledgerRepository =
+          manager.getRepository(ProjectPartyLedger);
+
+        const installmentRepository =
+          manager.getRepository(ProjectPaymentInstallment);
+
+        const installment =
+          await installmentRepository.findOne({
+            where: { id: installmentId },
+            lock: { mode: 'pessimistic_write' },
+          });
 
   if (!installment) {
     throw new NotFoundException('Payment installment not found');
@@ -31930,7 +32306,7 @@ installment.hiddenReason =
   body?.reason || 'Hidden by user';
 
 const savedInstallment =
-  await this.projectPaymentInstallmentRepository.save(
+  await installmentRepository.save(
     installment,
   );
 
@@ -31941,7 +32317,7 @@ const savedInstallment =
  * A hidden/duplicate installment must not continue
  * contributing to Customer Payments.
  */
-await this.projectPartyLedgerRepository
+await ledgerRepository
   .createQueryBuilder()
   .update(ProjectPartyLedger)
   .set({
@@ -31972,7 +32348,9 @@ await this.projectPartyLedgerRepository
   )
   .execute();
 
-return savedInstallment;
+      return savedInstallment;
+    },
+  );
 }
 
 async hideProject(id: number, body: any, user: any) {

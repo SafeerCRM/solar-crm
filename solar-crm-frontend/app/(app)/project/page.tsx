@@ -154,6 +154,22 @@ legacyYear?: number;
   executionStatus?: string;
 };
 
+  loanPaymentSummary?: {
+    marginMoney: {
+      targetAmount: number;
+      receivedAmount: number;
+      percentage: number | null;
+    };
+    loanAmount: {
+      targetAmount: number;
+      receivedAmount: number;
+      percentage: number | null;
+    };
+    allocatedAmount: number;
+    unclassifiedAmount: number;
+    reconciliationRequired: boolean;
+  } | null;
+
   paymentSummary?: {
   totalAmount?: number;
   receivedAmount?: number;
@@ -3214,6 +3230,98 @@ project.gpsLongitude ? (
         </p>
       </div>
     </div>
+    {project.projectType === 'LOAN' &&
+      project.loanPaymentSummary && (
+        <div className="mt-3 space-y-3 border-t border-green-200 pt-3">
+          {[
+            {
+              label: 'Margin Money Received',
+              summary: project.loanPaymentSummary.marginMoney,
+              barClass: 'bg-blue-600',
+              textClass: 'text-blue-700',
+              trackClass: 'bg-blue-100',
+            },
+            {
+              label: 'Loan Amount Received',
+              summary: project.loanPaymentSummary.loanAmount,
+              barClass: 'bg-purple-600',
+              textClass: 'text-purple-700',
+              trackClass: 'bg-purple-100',
+            },
+          ].map(({ label, summary, barClass, textClass, trackClass }) => (
+            <div key={label} className="rounded-lg bg-white p-3">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <p className="text-xs font-semibold text-gray-700">
+                  {label}
+                </p>
+
+                <p className={`text-xs font-bold ${textClass}`}>
+                  {summary.percentage == null
+                    ? 'Not Configured'
+                    : `${summary.percentage}%`}
+                </p>
+              </div>
+
+              {summary.percentage != null && (
+                <div className={`mt-2 h-2 overflow-hidden rounded-full ${trackClass}`}>
+                  <div
+                    className={`h-full rounded-full ${barClass}`}
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.max(0, summary.percentage),
+                      )}%`,
+                    }}
+                  />
+                </div>
+              )}
+
+              <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                <div>
+                  <p className="text-gray-500">Received</p>
+                  <p className={`mt-1 font-semibold ${textClass}`}>
+                    {money(summary.receivedAmount)}
+                  </p>
+                </div>
+
+                <div>
+                  <p className="text-gray-500">Expected</p>
+                  <p className="mt-1 font-semibold text-gray-800">
+                    {summary.targetAmount > 0
+                      ? money(summary.targetAmount)
+                      : 'Not Configured'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          ))}
+
+          {project.loanPaymentSummary.unclassifiedAmount > 0 && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+              <div className="flex flex-wrap justify-between gap-1 text-xs">
+                <span className="font-semibold text-amber-800">
+                  Unclassified Payments
+                </span>
+                <span className="font-bold text-amber-900">
+                  {money(project.loanPaymentSummary.unclassifiedAmount)}
+                </span>
+              </div>
+
+              <p className="mt-1 text-xs text-amber-700">
+                Included in overall payment received.
+                Margin and loan allocation is not recorded.
+              </p>
+            </div>
+          )}
+
+          {project.loanPaymentSummary.reconciliationRequired && (
+            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-700">
+              Payment allocation requires reconciliation.
+            </div>
+          )}
+        </div>
+      )}
+
   </div>
 </div>
 
