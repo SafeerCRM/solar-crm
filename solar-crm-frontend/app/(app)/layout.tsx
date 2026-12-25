@@ -212,6 +212,17 @@ const navItems = [
 },
 
 {
+    name: 'Dealer Manpower',
+    href: '/dealer-manpower',
+    roles: [
+      'OWNER',
+      'HR_MANAGER',
+      'TRADING_HEAD',
+      'TRADING_MANAGER',
+    ],
+  },
+
+  {
   name: 'Trading Meetings',
   href: '/trading-meeting',
   roles: ['OWNER', 'PROJECT_MANAGER', 'ACCOUNT_MANAGER', 'TRADING_MANAGER', 'MEETING_MANAGER', 'TRADING_HEAD', 'MARKETING_HEAD'],

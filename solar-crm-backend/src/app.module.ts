@@ -36,6 +36,8 @@ import {
   MeetingAccountabilityModule,
 } from './meeting-accountability/meeting-accountability.module';
 
+import { DealerManpowerModule } from './dealer-manpower/dealer-manpower.module';
+
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -70,6 +72,7 @@ import {
     StaffModule,
     CustomerPortalModule,
     DealerModule,
+    DealerManpowerModule,
     AppSettingsModule,
     StaffLocationModule,
     PushNotificationModule,
