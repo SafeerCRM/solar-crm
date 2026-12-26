@@ -4,6 +4,14 @@ import Link from 'next/link';
 
 const sections = [
   {
+    title: 'Dealer Manpower Recruitment',
+    href: '/dealer-manpower',
+    description:
+      'Manage dealer staffing requirements, HR assignments, recruitment and outsourced employees.',
+    disabled: false,
+  },
+
+  {
     title: 'Staff Directory',
     href: '/staff',
     description: 'Staff profiles, photos, vault, documents, assets and birthdays.',

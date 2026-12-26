@@ -19,9 +19,14 @@ import {
   DealerManpowerController,
 } from './dealer-manpower.controller';
 
+import { User } from '../users/user.entity';
+import { DealerManpowerChange } from './dealer-manpower-change.entity';
+
 @Module({
   imports: [
     TypeOrmModule.forFeature([
+      User,
+      DealerManpowerChange,
       Dealer,
       DealerManpowerRequirement,
       DealerManpowerRequirementHistory,

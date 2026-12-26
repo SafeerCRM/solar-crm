@@ -62,7 +62,28 @@ type Dealer = {
   branchName?: string;
 };
 
+type HrManager = {
+  id: number;
+  name: string;
+  servingCity?: string | null;
+  isHidden?: boolean;
+};
+
+type ManpowerChange = {
+  id: number;
+  changeType: string;
+  previousValues?: Record<string, any> | null;
+  newValues?: Record<string, any> | null;
+  actorName?: string;
+  actorId: number;
+  remarks?: string;
+  createdAt: string;
+};
+
 type Requirement = {
+  assignedHrUserId?: number | null;
+  assignedHrManager?: HrManager | null;
+  changeHistory?: ManpowerChange[];
   id: number;
   dealerId: number;
   dealer?: Dealer;
@@ -166,11 +187,26 @@ export default function DealerManpowerPage() {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
   const [model, setModel] = useState('');
+  const [hrFilter, setHrFilter] = useState('');
+  const [currentUserId, setCurrentUserId] = useState<number | null>(null);
+
+  const [hrManagers, setHrManagers] = useState<HrManager[]>([]);
+  const [hrSearch, setHrSearch] = useState('');
+  const [hrLoading, setHrLoading] = useState(false);
+  const [hrOptionsError, setHrOptionsError] = useState('');
+  const [selectedHrId, setSelectedHrId] = useState('');
+  const [assignmentRemarks, setAssignmentRemarks] = useState('');
+
+  const [editingRequirement, setEditingRequirement] =
+    useState<Requirement | null>(null);
+
+  const [editRemarks, setEditRemarks] = useState('');
 
   const [filters, setFilters] = useState({
     search: '',
     status: '',
     employmentModel: '',
+    assignedHrUserId: '',
   });
 
   const [page, setPage] = useState(1);
@@ -211,6 +247,8 @@ export default function DealerManpowerPage() {
         );
 
         setRoles(Array.isArray(payload.roles) ? payload.roles : []);
+        const id = Number(payload.sub);
+        setCurrentUserId(Number.isInteger(id) && id > 0 ? id : null);
       }
     } catch {
       setRoles([]);
@@ -230,6 +268,7 @@ export default function DealerManpowerPage() {
           search: filters.search || undefined,
           status: filters.status || undefined,
           employmentModel: filters.employmentModel || undefined,
+          assignedHrUserId: filters.assignedHrUserId || undefined,
         },
       });
 
@@ -279,7 +318,7 @@ export default function DealerManpowerPage() {
   }, [loadCounts]);
 
   useEffect(() => {
-    if (!showForm || selectedDealer) return;
+    if (!showForm || selectedDealer || editingRequirement) return;
 
     const controller = new AbortController();
 
@@ -312,13 +351,84 @@ export default function DealerManpowerPage() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [dealerSearch, showForm, selectedDealer]);
+  }, [dealerSearch, showForm, selectedDealer, editingRequirement]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function loadHrManagers() {
+      setHrLoading(true);
+      setHrOptionsError('');
+
+      try {
+        const res = await axios.get(
+          `${API}/dealer-manpower/hr-manager-options`,
+          {
+            headers: getAuthHeaders(),
+            signal: controller.signal,
+          }
+        );
+
+        setHrManagers(res.data || []);
+      } catch (err) {
+        if (!axios.isCancel(err)) {
+          setHrOptionsError(errorMessage(err));
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setHrLoading(false);
+        }
+      }
+    }
+
+    void loadHrManagers();
+
+    return () => controller.abort();
+  }, []);
+
+  function canModifyRequirement(item: Requirement) {
+    return canUpdateStatus && [
+      'PENDING',
+      'APPROVED',
+      'RECRUITING',
+      'ON_HOLD',
+    ].includes(item.status);
+  }
+
+  function openEditForm(item: Requirement) {
+    if (!canModifyRequirement(item)) return;
+
+    const values = { ...EMPTY_FORM };
+
+    for (const key of Object.keys(values) as (keyof typeof EMPTY_FORM)[]) {
+      values[key] = String(item[key] ?? '');
+    }
+
+    setEditingRequirement(item);
+    setEditRemarks('');
+    setForm(values);
+    setSelectedDealer(item.dealer || null);
+    setError('');
+    setSuccess('');
+    setDetail(null);
+    setShowForm(true);
+  }
 
   function updateForm(key: keyof typeof EMPTY_FORM, value: string) {
+    if (editingRequirement) {
+      if (key === 'dealerId' || key === 'employmentModel') return;
+
+      if (
+        key === 'vacancies' &&
+        editingRequirement.status !== 'PENDING'
+      ) return;
+    }
     setForm((previous) => ({ ...previous, [key]: value }));
   }
 
   function openForm() {
+    setEditingRequirement(null);
+    setEditRemarks('');
     setError('');
     setSuccess('');
     setForm({ ...EMPTY_FORM });
@@ -334,10 +444,14 @@ export default function DealerManpowerPage() {
       search: search.trim(),
       status,
       employmentModel: model,
+      assignedHrUserId: hrFilter === 'ME'
+        ? String(currentUserId || '')
+        : hrFilter,
     });
   }
 
   function clearFilters() {
+    setHrFilter('');
     setSearch('');
     setStatus('');
     setModel('');
@@ -346,6 +460,7 @@ export default function DealerManpowerPage() {
       search: '',
       status: '',
       employmentModel: '',
+      assignedHrUserId: '',
     });
   }
 
@@ -364,23 +479,59 @@ export default function DealerManpowerPage() {
     setSuccess('');
 
     try {
-      await axios.post(
-        `${API}/dealer-manpower/requirements`,
-        {
-          ...form,
-          dealerId: Number(form.dealerId),
-          vacancies: Number(form.vacancies),
-          minimumSalary: form.minimumSalary === ''
-            ? null : Number(form.minimumSalary),
-          maximumSalary: form.maximumSalary === ''
-            ? null : Number(form.maximumSalary),
-        },
-        { headers: getAuthHeaders() }
-      );
+      const payload = {
+        ...form,
+        dealerId: Number(form.dealerId),
+        vacancies: Number(form.vacancies),
+        minimumSalary: form.minimumSalary === ''
+          ? null : Number(form.minimumSalary),
+        maximumSalary: form.maximumSalary === ''
+          ? null : Number(form.maximumSalary),
+      };
 
-      setShowForm(false);
-      setSuccess('Manpower requirement created successfully');
-      clearFilters();
+      if (editingRequirement) {
+        const {
+          dealerId,
+          employmentModel,
+          ...editableFields
+        } = payload;
+
+        if (
+          editingRequirement.status !== 'PENDING' &&
+          !editRemarks.trim()
+        ) {
+          setError('Editing remarks are required after approval');
+          return;
+        }
+
+        await axios.patch(
+          `${API}/dealer-manpower/requirements/${editingRequirement.id}`,
+          {
+            ...editableFields,
+            remarks: editRemarks.trim(),
+          },
+          { headers: getAuthHeaders() }
+        );
+
+        setShowForm(false);
+        setEditingRequirement(null);
+        setSuccess('Requirement updated successfully');
+
+        await openDetail(editingRequirement.id);
+        await loadRequirements();
+      } else {
+        await axios.post(
+          `${API}/dealer-manpower/requirements`,
+          payload,
+          { headers: getAuthHeaders() }
+        );
+
+        setShowForm(false);
+        setSuccess('Manpower requirement created successfully');
+        clearFilters();
+        void loadRequirements();
+      }
+
       void loadCounts();
     } catch (err) {
       setError(errorMessage(err));
@@ -402,10 +553,55 @@ export default function DealerManpowerPage() {
       );
 
       setDetail(res.data);
+      setSelectedHrId(String(res.data.assignedHrUserId ?? ''));
+      setAssignmentRemarks('');
+      setHrSearch('');
     } catch (err) {
       setError(errorMessage(err));
     } finally {
       setDetailLoading(false);
+    }
+  }
+
+  async function saveHrAssignment() {
+    if (!detail || saving || !canModifyRequirement(detail)) return;
+
+    const nextId = selectedHrId ? Number(selectedHrId) : null;
+    const previousId = detail.assignedHrUserId ?? null;
+
+    if (nextId === previousId) return;
+
+    if (previousId !== null && !assignmentRemarks.trim()) {
+      setError('Remarks are required for reassignment or unassignment');
+      return;
+    }
+
+    setSaving(true);
+    setError('');
+    setSuccess('');
+
+    try {
+      await axios.patch(
+        `${API}/dealer-manpower/requirements/${detail.id}/assignment`,
+        {
+          assignedHrUserId: nextId,
+          remarks: assignmentRemarks.trim(),
+        },
+        { headers: getAuthHeaders() }
+      );
+
+      await openDetail(detail.id);
+      await loadRequirements();
+
+      setSuccess(
+        nextId === null
+          ? 'HR Manager unassigned successfully'
+          : 'HR assignment updated successfully'
+      );
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -498,11 +694,13 @@ export default function DealerManpowerPage() {
                 setStatus(value);
                 setSearch('');
                 setModel('');
+                setHrFilter('');
                 setPage(1);
                 setFilters({
                   search: '',
                   status: value,
                   employmentModel: '',
+                  assignedHrUserId: '',
                 });
               }}
               className="rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:border-blue-400"
@@ -520,7 +718,7 @@ export default function DealerManpowerPage() {
         <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <h2 className="mb-4 font-bold">Search & Filters</h2>
 
-          <div className="grid gap-3 md:grid-cols-3">
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
             <input
               className={inputClass}
               placeholder="Dealer, firm, designation or city"
@@ -551,7 +749,29 @@ export default function DealerManpowerPage() {
               <option value="RECRUITMENT">Recruitment</option>
               <option value="OUTSOURCING">Outsourcing</option>
             </select>
+
+            <select
+              className={inputClass}
+              value={hrFilter}
+              onChange={(e) => setHrFilter(e.target.value)}
+              aria-label="Filter by HR Manager"
+            >
+              <option value="">All HR Assignments</option>
+              {currentUserId && roles.includes('HR_MANAGER') && (
+                <option value="ME">Assigned to Me</option>
+              )}
+              <option value="UNASSIGNED">Unassigned</option>
+              {hrManagers.map((hr) => (
+                <option key={hr.id} value={String(hr.id)}>
+                  {hr.name}
+                </option>
+              ))}
+            </select>
           </div>
+
+          {hrOptionsError && (
+            <p className="mt-2 text-sm text-red-600">{hrOptionsError}</p>
+          )}
 
           <div className="mt-4 flex flex-wrap gap-2">
             <button onClick={applyFilters} className={buttonClass}>
@@ -636,6 +856,17 @@ export default function DealerManpowerPage() {
                     </div>
                   </div>
 
+                  <div className="mt-4 rounded-xl border border-indigo-100 bg-indigo-50 p-3">
+                    <p className="text-xs font-semibold text-indigo-600">
+                      Assigned HR Manager
+                    </p>
+                    <p className="mt-1 text-sm font-bold text-indigo-950">
+                      {item.assignedHrManager?.name ||
+                        (item.assignedHrUserId ? 'Manager unavailable' : 'Unassigned')}
+                      {item.assignedHrManager?.isHidden ? ' (Inactive)' : ''}
+                    </p>
+                  </div>
+
                   <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t pt-4">
                     <span className="text-xs text-slate-500">
                       {dateTime(item.createdAt)}
@@ -682,14 +913,18 @@ export default function DealerManpowerPage() {
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="New manpower requirement"
+            aria-label={editingRequirement ? 'Edit manpower requirement' : 'New manpower requirement'}
             className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl bg-white shadow-2xl"
           >
             <div className="sticky top-0 z-10 flex items-center justify-between border-b bg-white p-5">
               <div>
-                <h2 className="text-xl font-bold">New Manpower Requirement</h2>
+                <h2 className="text-xl font-bold">
+                  {editingRequirement ? 'Edit Manpower Requirement' : 'New Manpower Requirement'}
+                </h2>
                 <p className="text-sm text-slate-500">
-                  Enter the dealer's staffing requirements.
+                  {editingRequirement
+                    ? `MP-${String(editingRequirement.id).padStart(6, '0')} · Changes will be recorded in history`
+                    : "Enter the dealer's staffing requirements."}
                 </p>
               </div>
               <button
@@ -708,6 +943,22 @@ export default function DealerManpowerPage() {
                 </div>
               )}
 
+              {editingRequirement ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                  <p className="text-xs font-semibold text-slate-500">Dealer · Locked</p>
+                  <p className="mt-1 font-bold">
+                    {editingRequirement.dealer?.dealerName || 'Dealer unavailable'}
+                  </p>
+                  <p className="mt-1 text-sm text-slate-600">
+                    {label(editingRequirement.employmentModel)} · Employment model locked
+                  </p>
+                  {editingRequirement.status !== 'PENDING' && (
+                    <p className="mt-2 text-xs text-slate-500">
+                      Vacancy count is locked after approval.
+                    </p>
+                  )}
+                </div>
+              ) : (
               <Field title="Select Dealer *">
                 {selectedDealer ? (
                   <div className="flex items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 p-3">
@@ -773,6 +1024,7 @@ export default function DealerManpowerPage() {
                   </>
                 )}
               </Field>
+              )}
 
               <div className="grid gap-3 sm:grid-cols-2">
                 {[
@@ -790,6 +1042,7 @@ export default function DealerManpowerPage() {
                   <button
                     key={option.value}
                     type="button"
+                    disabled={!!editingRequirement || saving}
                     onClick={() => updateForm('employmentModel', option.value)}
                     className={`rounded-xl border-2 p-4 text-left ${
                       form.employmentModel === option.value
@@ -833,6 +1086,7 @@ export default function DealerManpowerPage() {
                     min="1"
                     max="10000"
                     className={inputClass}
+                    disabled={saving || (!!editingRequirement && editingRequirement.status !== 'PENDING')}
                     value={form.vacancies}
                     onChange={(e) => updateForm('vacancies', e.target.value)}
                   />
@@ -923,6 +1177,21 @@ export default function DealerManpowerPage() {
                 </Field>
               ))}
 
+              {editingRequirement && (
+                <Field title={editingRequirement.status === 'PENDING'
+                  ? 'Editing Remarks'
+                  : 'Editing Remarks *'}>
+                  <textarea
+                    className={inputClass}
+                    rows={3}
+                    value={editRemarks}
+                    required={editingRequirement.status !== 'PENDING'}
+                    onChange={(e) => setEditRemarks(e.target.value)}
+                    placeholder="Reason for changing this requirement"
+                  />
+                </Field>
+              )}
+
               <div className="flex justify-end gap-3 border-t pt-4">
                 <button
                   type="button"
@@ -933,7 +1202,9 @@ export default function DealerManpowerPage() {
                   Cancel
                 </button>
                 <button type="submit" disabled={saving} className={buttonClass}>
-                  {saving ? 'Creating...' : 'Create Requirement'}
+                  {saving
+                    ? 'Saving...'
+                    : editingRequirement ? 'Save Changes' : 'Create Requirement'}
                 </button>
               </div>
             </form>
@@ -973,6 +1244,11 @@ export default function DealerManpowerPage() {
             </div>
 
             <div className="space-y-6 p-5">
+              {success && (
+                <div role="status" className="rounded-xl bg-green-50 p-3 text-sm text-green-700">
+                  {success}
+                </div>
+              )}
               {error && (
                 <div role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-700">
                   {error}
@@ -1017,6 +1293,133 @@ export default function DealerManpowerPage() {
                 </div>
               ))}
 
+              <section className="space-y-4 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-bold">HR Assignment</h3>
+                    <p className="mt-1 text-sm text-slate-500">
+                      Responsible HR Manager for this requirement
+                    </p>
+                  </div>
+
+                  {canModifyRequirement(detail) && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => openEditForm(detail)}
+                      className="rounded-xl border border-indigo-300 bg-white px-4 py-2 text-sm font-semibold text-indigo-700"
+                    >
+                      Edit Requirement
+                    </button>
+                  )}
+                </div>
+
+                <div className="rounded-xl border bg-white p-3">
+                  <p className="text-xs text-slate-500">Currently assigned</p>
+                  <p className="mt-1 font-bold">
+                    {detail.assignedHrManager?.name ||
+                      (detail.assignedHrUserId ? 'Manager unavailable' : 'Unassigned')}
+                    {detail.assignedHrManager?.isHidden ? ' (Inactive)' : ''}
+                  </p>
+                </div>
+
+                {canModifyRequirement(detail) && (
+                  <>
+                    <Field title="Search HR Manager">
+                      <input
+                        className={inputClass}
+                        value={hrSearch}
+                        onChange={(e) => setHrSearch(e.target.value)}
+                        placeholder="Search by name or city"
+                        disabled={saving}
+                      />
+                    </Field>
+
+                    <div className="max-h-56 overflow-y-auto rounded-xl border bg-white">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => setSelectedHrId('')}
+                        className={`block w-full border-b p-3 text-left text-sm ${
+                          selectedHrId === '' ? 'bg-indigo-100 font-bold' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        Unassigned
+                      </button>
+
+                      {hrLoading ? (
+                        <p className="p-3 text-sm text-slate-500">Loading HR Managers...</p>
+                      ) : hrManagers.filter((hr) =>
+                        `${hr.name} ${hr.servingCity || ''}`
+                          .toLowerCase().includes(hrSearch.trim().toLowerCase())
+                      ).map((hr) => (
+                        <button
+                          type="button"
+                          key={hr.id}
+                          disabled={saving}
+                          onClick={() => setSelectedHrId(String(hr.id))}
+                          className={`block w-full border-b p-3 text-left ${
+                            selectedHrId === String(hr.id)
+                              ? 'bg-indigo-100'
+                              : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <p className="text-sm font-bold">{hr.name}</p>
+                          <p className="text-xs text-slate-500">{hr.servingCity || 'City not specified'}</p>
+                        </button>
+                      ))}
+
+                      {!hrLoading && !hrManagers.some((hr) =>
+                        `${hr.name} ${hr.servingCity || ''}`
+                          .toLowerCase().includes(hrSearch.trim().toLowerCase())
+                      ) && (
+                        <p className="p-3 text-sm text-slate-500">
+                          No matching HR Managers
+                        </p>
+                      )}
+                    </div>
+
+                    {hrOptionsError && (
+                      <p className="text-sm text-red-600">{hrOptionsError}</p>
+                    )}
+
+                    <p className="text-sm font-semibold text-indigo-700">
+                      Selected: {selectedHrId
+                        ? hrManagers.find((hr) => String(hr.id) === selectedHrId)?.name ||
+                          detail.assignedHrManager?.name || 'Manager unavailable'
+                        : 'Unassigned'}
+                    </p>
+
+                    <Field title={detail.assignedHrUserId
+                      ? 'Assignment Remarks (required for changes)'
+                      : 'Assignment Remarks'}>
+                      <textarea
+                        className={inputClass}
+                        rows={2}
+                        value={assignmentRemarks}
+                        disabled={saving}
+                        onChange={(e) => setAssignmentRemarks(e.target.value)}
+                        placeholder="Reason for assignment or reassignment"
+                      />
+                    </Field>
+
+                    <button
+                      type="button"
+                      className={buttonClass}
+                      disabled={
+                        saving ||
+                        hrLoading ||
+                        !!hrOptionsError ||
+                        selectedHrId === String(detail.assignedHrUserId ?? '')
+                      }
+                      onClick={saveHrAssignment}
+                    >
+                      {saving ? 'Saving...' : 'Save HR Assignment'}
+                    </button>
+                  </>
+                )}
+              </section>
+
               {canUpdateStatus && (TRANSITIONS[detail.status] || []).length > 0 && (
                 <section className="space-y-3 rounded-xl border border-blue-200 bg-blue-50 p-4">
                   <h3 className="font-bold">Update Requirement Status</h3>
@@ -1049,6 +1452,61 @@ export default function DealerManpowerPage() {
                   </button>
                 </section>
               )}
+
+              <section>
+                <h3 className="mb-4 font-bold">Requirement Change History</h3>
+
+                {!(detail.changeHistory || []).length ? (
+                  <p className="rounded-xl border border-dashed p-4 text-sm text-slate-500">
+                    No requirement changes or HR assignments recorded yet.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {(detail.changeHistory || []).map((entry) => (
+                      <div key={entry.id} className="rounded-xl border bg-white p-4">
+                        <p className="text-sm font-bold text-indigo-700">
+                          {label(entry.changeType)}
+                        </p>
+                        <p className="mt-1 text-xs text-slate-500">
+                          {entry.actorName || 'CRM User'} · {dateTime(entry.createdAt)}
+                        </p>
+
+                        <div className="mt-3 space-y-2">
+                          {Object.keys(entry.newValues || {})
+                            .filter((key) => key !== 'assignedHrUserId')
+                            .map((key) => (
+                            <div key={key} className="rounded-lg bg-slate-50 p-3 text-sm">
+                              <p className="mb-2 text-xs font-semibold text-slate-500">
+                                {key.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase())}
+                              </p>
+                              <div className="grid gap-2 sm:grid-cols-2">
+                                <div className="rounded-lg bg-red-50 p-2">
+                                  <p className="text-xs text-red-600">Previous</p>
+                                  <p className="mt-1 whitespace-pre-wrap break-words text-red-900">
+                                    {String(entry.previousValues?.[key] ?? 'Not specified')}
+                                  </p>
+                                </div>
+                                <div className="rounded-lg bg-green-50 p-2">
+                                  <p className="text-xs text-green-600">Updated</p>
+                                  <p className="mt-1 whitespace-pre-wrap break-words text-green-900">
+                                    {String(entry.newValues?.[key] ?? 'Not specified')}
+                                  </p>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        {entry.remarks && (
+                          <p className="mt-3 whitespace-pre-wrap text-sm text-slate-600">
+                            Remarks: {entry.remarks}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
 
               <section>
                 <h3 className="mb-4 font-bold">Status History</h3>

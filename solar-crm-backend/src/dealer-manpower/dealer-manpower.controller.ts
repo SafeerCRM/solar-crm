@@ -66,4 +66,36 @@ export class DealerManpowerController {
   ) {
     return this.service.updateStatus(id, body, req.user);
   }
+
+  @Get('hr-manager-options')
+  hrManagerOptions(
+    @Query('search') search?: string,
+  ) {
+    return this.service.hrManagerOptions(search);
+  }
+
+  @Patch('requirements/:id')
+  @Roles('OWNER', 'HR_MANAGER', 'TRADING_HEAD')
+  updateRequirement(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: any,
+    @Req() req: any,
+  ) {
+    return this.service.updateRequirement(
+      id, body, req.user,
+    );
+  }
+
+  @Patch('requirements/:id/assignment')
+  @Roles('OWNER', 'HR_MANAGER', 'TRADING_HEAD')
+  assignHrManager(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: any,
+    @Req() req: any,
+  ) {
+    return this.service.assignHrManager(
+      id, body, req.user,
+    );
+  }
+
 }

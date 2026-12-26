@@ -20,6 +20,14 @@ import {
   DealerManpowerRequirementHistory,
 } from './dealer-manpower-requirement-history.entity';
 
+
+import { User, UserRole } from '../users/user.entity';
+
+import {
+  DealerManpowerChange,
+  DealerManpowerChangeType,
+} from './dealer-manpower-change.entity';
+
 @Injectable()
 export class DealerManpowerService {
   constructor(
@@ -307,6 +315,21 @@ export class DealerManpowerService {
       .leftJoin(Dealer, 'd', 'd.id = r.dealerId')
       .where('r.isHidden = false');
 
+
+    if (query.assignedHrUserId === 'UNASSIGNED') {
+      qb.andWhere('r.assignedHrUserId IS NULL');
+    } else if (query.assignedHrUserId) {
+      qb.andWhere(
+        'r.assignedHrUserId = :assignedHrUserId',
+        {
+          assignedHrUserId: this.positiveInteger(
+            query.assignedHrUserId,
+            'HR Manager',
+          ),
+        },
+      );
+    }
+
     if (query.dealerId) {
       qb.andWhere('r.dealerId = :dealerId', {
         dealerId: this.positiveInteger(
@@ -378,6 +401,28 @@ export class DealerManpowerService {
           .getMany()
       : [];
 
+
+    const hrIds = [
+      ...new Set(
+        items
+          .map((item) => item.assignedHrUserId)
+          .filter((id): id is number => id != null),
+      ),
+    ];
+
+    const hrManagers = hrIds.length
+      ? await this.dataSource
+          .getRepository(User)
+          .createQueryBuilder('u')
+          .select(['u.id', 'u.name', 'u.isHidden'])
+          .where('u.id IN (:...hrIds)', { hrIds })
+          .getMany()
+      : [];
+
+    const hrMap = new Map(
+      hrManagers.map((hr) => [hr.id, hr]),
+    );
+
     const dealerMap = new Map(
       dealers.map((dealer) => [dealer.id, dealer]),
     );
@@ -386,6 +431,9 @@ export class DealerManpowerService {
       data: items.map((item) => ({
         ...item,
         dealer: dealerMap.get(item.dealerId) || null,
+        assignedHrManager:
+          hrMap.get(item.assignedHrUserId ?? 0) || null,
+
       })),
       total,
       page,
@@ -421,7 +469,31 @@ export class DealerManpowerService {
       order: { createdAt: 'DESC', id: 'DESC' },
     });
 
-    return { ...item, dealer, history };
+
+    const assignedHrManager = item.assignedHrUserId
+      ? await this.dataSource
+          .getRepository(User)
+          .findOne({
+            where: { id: item.assignedHrUserId },
+            select: ['id', 'name', 'isHidden'],
+          })
+      : null;
+
+    const changeHistory = await this.dataSource
+      .getRepository(DealerManpowerChange)
+      .find({
+        where: { requirementId: id },
+        order: { createdAt: 'DESC', id: 'DESC' },
+      });
+
+    return {
+      ...item,
+      dealer,
+      history,
+      assignedHrManager,
+      changeHistory,
+    };
+
   }
 
   async updateStatus(id: number, body: any, user: any) {
@@ -539,4 +611,404 @@ export class DealerManpowerService {
       return item;
     });
   }
+
+  private ensureManagementAccess(user: any) {
+    const roles = Array.isArray(user?.roles)
+      ? user.roles
+      : [];
+
+    if (!roles.some((role: string) =>
+      ['OWNER', 'HR_MANAGER', 'TRADING_HEAD'].includes(role)
+    )) {
+      throw new ForbiddenException(
+        'Not authorised to manage manpower requirements',
+      );
+    }
+
+    return this.positiveInteger(user?.id, 'authenticated user');
+  }
+
+  private ensureEditableStatus(status: Status) {
+    if (![
+      Status.PENDING,
+      Status.APPROVED,
+      Status.RECRUITING,
+      Status.ON_HOLD,
+    ].includes(status)) {
+      throw new BadRequestException(
+        `Requirement cannot be modified in ${status} status`,
+      );
+    }
+  }
+
+  async hrManagerOptions(search?: string) {
+    const qb = this.dataSource
+      .getRepository(User)
+      .createQueryBuilder('u')
+      .select(['u.id', 'u.name', 'u.servingCity'])
+      .where('u.isHidden = false')
+      .andWhere(
+        ':role = ANY(string_to_array(u.roles, :separator))',
+        {
+          role: UserRole.HR_MANAGER,
+          separator: ',',
+        },
+      );
+
+    if (this.text(search)) {
+      qb.andWhere(
+        '(u.name ILIKE :search OR u.servingCity ILIKE :search)',
+        { search: `%${String(search).trim()}%` },
+      );
+    }
+
+    return qb
+      .orderBy('u.name', 'ASC')
+      .take(100)
+      .getMany();
+  }
+
+  async assignHrManager(id: number, body: any, user: any) {
+    const actorId = this.ensureManagementAccess(user);
+
+    if (!Object.prototype.hasOwnProperty.call(
+      body, 'assignedHrUserId'
+    )) {
+      throw new BadRequestException(
+        'HR Manager selection is required',
+      );
+    }
+
+    const nextHrId = body.assignedHrUserId === null
+      ? null
+      : this.positiveInteger(
+          body.assignedHrUserId,
+          'HR Manager',
+        );
+
+    const remarks = this.text(body.remarks);
+
+    return this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(
+        DealerManpowerRequirement,
+      );
+
+      const changeRepo = manager.getRepository(
+        DealerManpowerChange,
+      );
+
+      const userRepo = manager.getRepository(User);
+
+      const item = await repo.findOne({
+        where: { id, isHidden: false },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!item) {
+        throw new NotFoundException(
+          'Manpower requirement not found',
+        );
+      }
+
+      this.ensureEditableStatus(item.status);
+
+      if (item.assignedHrUserId === nextHrId) {
+        return item;
+      }
+
+      const previousHrId = item.assignedHrUserId;
+
+      if (previousHrId && !remarks) {
+        throw new BadRequestException(
+          'Remarks are required for reassignment or unassignment',
+        );
+      }
+
+      const previousHr = previousHrId
+        ? await userRepo.findOne({
+            where: { id: previousHrId },
+            select: ['id', 'name'],
+          })
+        : null;
+
+      const nextHr = nextHrId
+        ? await userRepo.findOne({
+            where: {
+              id: nextHrId,
+              isHidden: false,
+            },
+            select: ['id', 'name', 'roles'],
+          })
+        : null;
+
+      if (
+        nextHrId &&
+        (
+          !nextHr ||
+          !nextHr.roles?.includes(UserRole.HR_MANAGER)
+        )
+      ) {
+        throw new BadRequestException(
+          'Selected user is not an active HR Manager',
+        );
+      }
+
+      const changeType = nextHrId === null
+        ? DealerManpowerChangeType.HR_UNASSIGNED
+        : previousHrId
+          ? DealerManpowerChangeType.HR_REASSIGNED
+          : DealerManpowerChangeType.HR_ASSIGNED;
+
+      item.assignedHrUserId = nextHrId;
+      item.updatedBy = actorId;
+
+      await repo.save(item);
+
+      await changeRepo.save(
+        changeRepo.create({
+          requirementId: id,
+          changeType,
+          previousValues: {
+            assignedHrUserId: previousHrId,
+            assignedHrName: previousHr?.name || null,
+          },
+          newValues: {
+            assignedHrUserId: nextHrId,
+            assignedHrName: nextHr?.name || null,
+          },
+          actorId,
+          actorName: user?.name || null,
+          remarks,
+        }),
+      );
+
+      return item;
+    });
+  }
+
+  async updateRequirement(id: number, body: any, user: any) {
+    const actorId = this.ensureManagementAccess(user);
+    const remarks = this.text(body.remarks);
+
+    const has = (key: string) =>
+      Object.prototype.hasOwnProperty.call(body, key);
+
+    const allowedFields = [
+      'designation',
+      'department',
+      'vacancies',
+      'employmentType',
+      'workCity',
+      'workAddress',
+      'experienceRequired',
+      'qualificationRequired',
+      'jobDescription',
+      'minimumSalary',
+      'maximumSalary',
+      'expectedJoiningDate',
+      'dealerRemarks',
+      'internalRemarks',
+    ];
+
+    const invalidFields = Object.keys(body).filter(
+      (key) => !allowedFields.includes(key) && key !== 'remarks',
+    );
+
+    if (invalidFields.length) {
+      throw new BadRequestException(
+        `Unsupported update fields: ${invalidFields.join(', ')}`,
+      );
+    }
+
+    return this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(
+        DealerManpowerRequirement,
+      );
+
+      const changeRepo = manager.getRepository(
+        DealerManpowerChange,
+      );
+
+      const item = await repo.findOne({
+        where: { id, isHidden: false },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!item) {
+        throw new NotFoundException(
+          'Manpower requirement not found',
+        );
+      }
+
+      this.ensureEditableStatus(item.status);
+
+      const patch: Partial<DealerManpowerRequirement> = {};
+
+      if (has('designation')) {
+        const value = this.limitedText(
+          body.designation, 'Designation',
+        );
+
+        if (!value) {
+          throw new BadRequestException(
+            'Designation is required',
+          );
+        }
+
+        patch.designation = value;
+      }
+
+      if (has('department')) {
+        patch.department = this.limitedText(
+          body.department, 'Department',
+        );
+      }
+
+      if (has('workCity')) {
+        patch.workCity = this.limitedText(
+          body.workCity, 'Work city',
+        );
+      }
+
+      if (has('vacancies')) {
+        const vacancies = this.positiveInteger(
+          body.vacancies, 'vacancies',
+        );
+
+        if (vacancies > 10000) {
+          throw new BadRequestException(
+            'Vacancies exceed permitted limit',
+          );
+        }
+
+        if (
+          item.status !== Status.PENDING &&
+          vacancies !== item.vacancies
+        ) {
+          throw new BadRequestException(
+            'Vacancy count is locked after approval',
+          );
+        }
+
+        patch.vacancies = vacancies;
+      }
+
+      if (has('employmentType')) {
+        const value = String(
+          body.employmentType || '',
+        ).trim().toUpperCase();
+
+        if (![
+          'FULL_TIME',
+          'PART_TIME',
+          'CONTRACT',
+          'INTERN',
+        ].includes(value)) {
+          throw new BadRequestException(
+            'Invalid employment type',
+          );
+        }
+
+        patch.employmentType = value;
+      }
+
+      const textFields = [
+        'workAddress',
+        'experienceRequired',
+        'qualificationRequired',
+        'jobDescription',
+        'dealerRemarks',
+        'internalRemarks',
+      ] as const;
+
+      for (const field of textFields) {
+        if (has(field)) {
+          patch[field] = this.text(body[field]);
+        }
+      }
+
+      if (has('minimumSalary')) {
+        patch.minimumSalary = this.salary(body.minimumSalary);
+      }
+
+      if (has('maximumSalary')) {
+        patch.maximumSalary = this.salary(body.maximumSalary);
+      }
+
+      if (has('expectedJoiningDate')) {
+        patch.expectedJoiningDate = this.date(
+          body.expectedJoiningDate,
+        );
+      }
+
+      const minimumSalary = has('minimumSalary')
+        ? patch.minimumSalary
+        : item.minimumSalary;
+
+      const maximumSalary = has('maximumSalary')
+        ? patch.maximumSalary
+        : item.maximumSalary;
+
+      if (
+        minimumSalary != null &&
+        maximumSalary != null &&
+        Number(minimumSalary) > Number(maximumSalary)
+      ) {
+        throw new BadRequestException(
+          'Minimum salary cannot exceed maximum salary',
+        );
+      }
+
+      const previousValues: Record<string, any> = {};
+      const newValues: Record<string, any> = {};
+
+      for (const key of Object.keys(patch)) {
+        let previous = (item as any)[key];
+        const next = (patch as any)[key];
+
+        if (
+          ['minimumSalary', 'maximumSalary'].includes(key) &&
+          previous != null
+        ) {
+          previous = Number(previous);
+        }
+
+        if (previous !== next) {
+          previousValues[key] = previous;
+          newValues[key] = next;
+        }
+      }
+
+      if (!Object.keys(newValues).length) {
+        return item;
+      }
+
+      if (item.status !== Status.PENDING && !remarks) {
+        throw new BadRequestException(
+          'Editing remarks are required after approval',
+        );
+      }
+
+      Object.assign(item, patch);
+      item.updatedBy = actorId;
+
+      await repo.save(item);
+
+      await changeRepo.save(
+        changeRepo.create({
+          requirementId: id,
+          changeType:
+            DealerManpowerChangeType.REQUIREMENT_UPDATED,
+          previousValues,
+          newValues,
+          actorId,
+          actorName: user?.name || null,
+          remarks,
+        }),
+      );
+
+      return item;
+    });
+  }
+
 }

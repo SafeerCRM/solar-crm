@@ -19,6 +19,17 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: any) {
+
+    // Portal tokens must never authenticate as CRM staff.
+    if (
+      payload?.dealerId != null ||
+      payload?.roleType === 'DEALER_PORTAL'
+    ) {
+      throw new UnauthorizedException(
+        'Dealer portal token cannot access CRM APIs',
+      );
+    }
+
     const user = await this.userRepository.findOne({
       where: { id: payload.sub },
       select: ['id', 'name', 'email', 'roles', 'isHidden'],
