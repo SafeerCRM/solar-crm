@@ -1060,7 +1060,9 @@ async registerDealerDeviceToken(
 
     if (
       typeof header !== 'string' ||
-      !/^Bearer [^\\s]+$/.test(header)
+      !header.startsWith('Bearer ') ||
+      !header.slice(7).trim() ||
+      header.slice(7) !== header.slice(7).trim()
     ) {
       throw new UnauthorizedException(
         'Dealer authorization required',
