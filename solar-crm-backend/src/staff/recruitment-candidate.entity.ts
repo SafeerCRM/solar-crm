@@ -22,6 +22,14 @@ export enum RecruitmentStage {
 
 @Entity()
 export class RecruitmentCandidate {
+  @Column({
+    type: 'varchar',
+    length: 30,
+    default: 'COMPANY',
+  })
+  recruitmentPurpose: 'COMPANY' | 'DEALER_MANPOWER';
+
+
   @PrimaryGeneratedColumn()
   id: number;
 

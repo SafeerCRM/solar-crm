@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
 import { getAuthHeaders } from '@/lib/authHeaders';
+import ManpowerCandidates from './components/ManpowerCandidates';
 
 const API = process.env.NEXT_PUBLIC_API_BASE_URL;
 
@@ -1451,6 +1452,15 @@ export default function DealerManpowerPage() {
                     {saving ? 'Updating...' : 'Update Status'}
                   </button>
                 </section>
+              )}
+
+              {canUpdateStatus && (
+                <ManpowerCandidates
+                  key={detail.id}
+                  requirementId={detail.id}
+                  requirementStatus={detail.status}
+                  vacancies={detail.vacancies}
+                />
               )}
 
               <section>

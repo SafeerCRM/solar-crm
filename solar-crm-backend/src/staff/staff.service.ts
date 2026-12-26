@@ -8905,11 +8905,21 @@ async uploadRecruitmentFile(file: any) {
 }
 
 async createRecruitmentCandidate(body: any, user: any) {
+  if (
+    body?.recruitmentPurpose &&
+    body.recruitmentPurpose !== 'COMPANY'
+  ) {
+    throw new BadRequestException(
+      'Create dealer manpower candidates from the Dealer Manpower module',
+    );
+  }
+
   if (!String(body.candidateName || '').trim()) {
     throw new BadRequestException('Candidate name is required');
   }
 
   const item = this.recruitmentRepo.create({
+    recruitmentPurpose: 'COMPANY',
     candidateName: String(body.candidateName).trim(),
     mobile: body.mobile || '',
     alternateMobile: body.alternateMobile || '',
@@ -8950,6 +8960,21 @@ async listRecruitmentCandidates(query: any) {
   const qb = this.recruitmentRepo
     .createQueryBuilder('candidate')
     .where('candidate.isHidden = :showHidden', { showHidden });
+
+  const purpose = String(
+    query.recruitmentPurpose || 'COMPANY',
+  ).toUpperCase();
+
+  if (!['COMPANY', 'DEALER_MANPOWER', 'ALL'].includes(purpose)) {
+    throw new BadRequestException('Invalid recruitment purpose');
+  }
+
+  if (purpose !== 'ALL') {
+    qb.andWhere(
+      'candidate.recruitmentPurpose = :purpose',
+      { purpose },
+    );
+  }
 
   if (query.stage) {
     qb.andWhere('candidate.stage = :stage', { stage: query.stage });
@@ -9005,6 +9030,24 @@ async updateRecruitmentCandidate(id: number, body: any, user: any) {
 const nextStage =
   body.stage ??
   item.stage;
+
+if (
+  body.recruitmentPurpose !== undefined &&
+  body.recruitmentPurpose !== item.recruitmentPurpose
+) {
+  throw new BadRequestException(
+    'Recruitment purpose cannot be changed',
+  );
+}
+
+if (
+  item.recruitmentPurpose === 'DEALER_MANPOWER' &&
+  nextStage === RecruitmentStage.JOINED
+) {
+  throw new BadRequestException(
+    'Record dealer candidate joining through Dealer Manpower deployment',
+  );
+}
 
 const nextJoiningDate =
   body.joiningDate ??

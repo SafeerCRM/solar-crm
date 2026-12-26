@@ -3949,6 +3949,12 @@ private async resolveDealerProfitAboveSalesTarget(
       },
     )
     .andWhere(
+      'candidate.recruitmentPurpose = :recruitmentPurpose',
+      {
+        recruitmentPurpose: 'COMPANY',
+      },
+    )
+    .andWhere(
       'candidate.joiningDate IS NOT NULL',
     )
     .andWhere(

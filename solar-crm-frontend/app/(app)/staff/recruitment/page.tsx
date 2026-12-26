@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import axios from 'axios';
+import Link from 'next/link';
 import { uploadPreparedFile } from '@/app/utils/fileUpload';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs';
@@ -67,6 +68,7 @@ const [documentFile, setDocumentFile] = useState<File | null>(null);
 
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState('');
+  const [purposeFilter, setPurposeFilter] = useState('COMPANY');
   const [branchFilter, setBranchFilter] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('');
   const [showHidden, setShowHidden] = useState(false);
@@ -85,6 +87,7 @@ const [documentFile, setDocumentFile] = useState<File | null>(null);
         limit: 20,
         search,
         stage: stageFilter,
+        recruitmentPurpose: purposeFilter,
         branchName: branchFilter,
         department: departmentFilter,
         showHidden,
@@ -99,7 +102,7 @@ const [documentFile, setDocumentFile] = useState<File | null>(null);
   useEffect(() => {
     fetchItems();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, stageFilter, showHidden]);
+  }, [page, stageFilter, showHidden, purposeFilter]);
 
   const uploadFile = async (file: File | null) => {
     if (!file) return '';
@@ -126,6 +129,19 @@ const [documentFile, setDocumentFile] = useState<File | null>(null);
 };
 
   const saveCandidate = async () => {
+    if (
+      form.recruitmentPurpose === 'DEALER_MANPOWER' &&
+      form.stage === 'JOINED'
+    ) {
+      alert('Record dealer candidate joining through Dealer Manpower deployment.');
+      return;
+    }
+
+    if (!editingId && purposeFilter === 'DEALER_MANPOWER') {
+      alert('Create dealer-specific candidates from their Dealer Manpower requirement.');
+      return;
+    }
+
     if (!form.candidateName.trim()) {
       alert('Candidate name is required');
       return;
@@ -292,6 +308,46 @@ const updateInterviewTimePart = (newTime: Dayjs | null) => {
     <div className="mx-auto max-w-7xl space-y-5 px-3 pb-8">
       <div className="rounded-2xl bg-white p-5 shadow">
         <h1 className="text-2xl font-bold text-gray-800">Hiring & Recruitment</h1>
+          <Link
+            href="/dealer-manpower"
+            className="mt-2 inline-flex rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-100"
+          >
+            Dealer Manpower Requirements
+          </Link>
+
+          <div className="mt-4 flex flex-wrap gap-2">
+            {[
+              ['COMPANY', 'Company Recruitment'],
+              ['DEALER_MANPOWER', 'Dealer Manpower'],
+              ['ALL', 'All Candidates'],
+            ].map(([value, title]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => {
+                  resetForm();
+                  setStageFilter('');
+                  setPurposeFilter(value);
+                  setPage(1);
+                }}
+                className={`rounded-xl border px-4 py-2.5 text-sm font-semibold ${
+                  purposeFilter === value
+                    ? 'border-indigo-600 bg-indigo-600 text-white'
+                    : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+                }`}
+              >
+                {title}
+              </button>
+            ))}
+          </div>
+
+          {purposeFilter === 'DEALER_MANPOWER' && (
+            <div className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-sm text-indigo-800">
+              Dealer-specific profiles and documents can be managed here.
+              Create new dealer candidates and record their recruitment
+              progress through Dealer Manpower Requirements.
+            </div>
+          )}
         <p className="mt-1 text-sm text-gray-500">
           Manage candidate pipeline, interviews, offers and joining process.
         </p>
@@ -330,7 +386,14 @@ const updateInterviewTimePart = (newTime: Dayjs | null) => {
         <div className="mt-4 grid gap-3 md:grid-cols-3">
           <input placeholder="Candidate Name" value={form.candidateName} onChange={(e) => setForm({ ...form, candidateName: e.target.value })} className="rounded-xl border p-3 md:col-span-2" />
           <select value={form.stage} onChange={(e) => setForm({ ...form, stage: e.target.value })} className="rounded-xl border p-3">
-            {STAGES.map((s) => <option key={s} value={s}>{s.replaceAll('_', ' ')}</option>)}
+            {STAGES.map((s) => <option
+          key={s}
+          value={s}
+          disabled={
+            form.recruitmentPurpose === 'DEALER_MANPOWER' &&
+            s === 'JOINED'
+          }
+        >{s.replaceAll('_', ' ')}</option>)}
           </select>
 
           <input placeholder="Mobile" value={form.mobile} onChange={(e) => setForm({ ...form, mobile: e.target.value })} className="rounded-xl border p-3" />
@@ -546,6 +609,16 @@ const updateInterviewTimePart = (newTime: Dayjs | null) => {
 
                     <div>
                       <p className="font-bold text-gray-900">{item.candidateName}</p>
+
+                      <span className={`mt-1 inline-flex rounded-full px-2 py-1 text-xs font-semibold ${
+                        item.recruitmentPurpose === 'DEALER_MANPOWER'
+                          ? 'bg-indigo-100 text-indigo-700'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}>
+                        {item.recruitmentPurpose === 'DEALER_MANPOWER'
+                          ? 'Dealer Manpower'
+                          : 'Company Recruitment'}
+                      </span>
                       <p className="text-sm text-gray-500">{item.appliedRole || '-'} | {item.department || '-'} | {item.branchName || '-'}</p>
                       <p className="text-sm text-gray-500">{item.mobile || '-'} | {item.stage}</p>
                       <p className="text-sm text-gray-500">Expected: ₹{Number(item.expectedSalary || 0).toLocaleString('en-IN')} | Offered: ₹{Number(item.offeredSalary || 0).toLocaleString('en-IN')}</p>
