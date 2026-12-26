@@ -9,6 +9,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import * as jwt from 'jsonwebtoken';
+import { getDealerJwtSecret } from './dealer-jwt.config';
 
 import { Dealer } from './dealer.entity';
 import { ProjectDealerOrder } from '../project/project-dealer-order.entity';
@@ -531,7 +532,7 @@ const dealer =
       'DEALER',
     ],
   },
-      'mysecretkey',
+      getDealerJwtSecret(),
       { expiresIn: '7d' },
     );
 

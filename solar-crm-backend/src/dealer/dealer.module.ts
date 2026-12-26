@@ -1,3 +1,4 @@
+import { DealerManpowerModule } from '../dealer-manpower/dealer-manpower.module';
 import { WhatsappModule } from '../whatsapp/whatsapp.module';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -64,6 +65,7 @@ import {
 
 @Module({
   imports: [
+    DealerManpowerModule,
     WhatsappModule,
     TypeOrmModule.forFeature([
       Dealer,

@@ -40,6 +40,10 @@ export class DealerManpowerRequirement {
   @Column({ type: 'int', nullable: true })
   serviceId: number | null;
 
+  @Column({ type: 'uuid', nullable: true })
+  clientRequestId: string | null;
+
+
   @Column({
     type: 'varchar',
     length: 150,

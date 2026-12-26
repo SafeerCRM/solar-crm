@@ -16,11 +16,14 @@ Query,
 UseInterceptors,
 } from '@nestjs/common';
 import { DealerService } from './dealer.service';
+import { DealerManpowerService } from '../dealer-manpower/dealer-manpower.service';
+
 import { IciciPaymentLaunchService } from '../payment/icici-payment-launch.service';
 import {
   IciciPaymentLaunchPurpose,
 } from '../payment/icici-payment-launch.entity';
 import * as jwt from 'jsonwebtoken';
+import { getDealerJwtSecret } from './dealer-jwt.config';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 
@@ -28,6 +31,8 @@ import type { Response } from 'express';
 export class DealerAuthController {
   constructor(
   private readonly service: DealerService,
+  private readonly manpowerService: DealerManpowerService,
+
 
   private readonly paymentLaunchService:
     IciciPaymentLaunchService,
@@ -997,6 +1002,102 @@ async registerDealerDeviceToken(
   );
 }
 
+
+  @Get('manpower/services')
+  async manpowerServices(@Req() req: any) {
+    const dealerId = this.getManpowerDealerId(req);
+
+    return this.manpowerService.listDealerHiringServices(
+      dealerId,
+    );
+  }
+
+  @Get('manpower/requirements')
+  async manpowerRequirements(
+    @Req() req: any,
+    @Query() query: any,
+  ) {
+    const dealerId = this.getManpowerDealerId(req);
+
+    return this.manpowerService.listDealerRequirements(
+      dealerId,
+      query,
+    );
+  }
+
+  @Post('manpower/requirements')
+  async createManpowerRequirement(
+    @Req() req: any,
+    @Body() body: any,
+  ) {
+    const dealerId = this.getManpowerDealerId(req);
+
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new BadRequestException('Invalid hiring request');
+    }
+
+    return this.manpowerService.createDealerRequirement(
+      dealerId,
+      body,
+    );
+  }
+
+  @Get('manpower/requirements/:id')
+  async manpowerRequirement(
+    @Req() req: any,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    const dealerId = this.getManpowerDealerId(req);
+
+    return this.manpowerService.getDealerRequirement(
+      dealerId,
+      id,
+    );
+  }
+
+  private getManpowerDealerId(req: any): number {
+    const header = req.headers?.authorization;
+
+    if (
+      typeof header !== 'string' ||
+      !/^Bearer [^\\s]+$/.test(header)
+    ) {
+      throw new UnauthorizedException(
+        'Dealer authorization required',
+      );
+    }
+
+    let payload: any;
+
+    try {
+      payload = this.getDealerPayload({
+        headers: { authorization: header },
+        query: {},
+      });
+    } catch {
+      throw new UnauthorizedException(
+        'Invalid or expired dealer session',
+      );
+    }
+
+    const dealerId = Number(payload?.dealerId);
+
+    if (
+      payload?.roleType !== 'DEALER_PORTAL' ||
+      !Array.isArray(payload?.roles) ||
+      !payload.roles.includes('DEALER') ||
+      !Number.isSafeInteger(dealerId) ||
+      dealerId <= 0 ||
+      Number(payload.sub) !== dealerId
+    ) {
+      throw new UnauthorizedException(
+        'Invalid dealer identity',
+      );
+    }
+
+    return dealerId;
+  }
+
   private getDealerPayload(req: any) {
     const authHeader = req.headers?.authorization || '';
 const headerToken = authHeader.replace('Bearer ', '');
@@ -1007,7 +1108,7 @@ const token = headerToken || queryToken;
       throw new UnauthorizedException('Dealer token missing');
     }
 
-    const payload: any = jwt.verify(token, 'mysecretkey');
+    const payload: any = jwt.verify(token, getDealerJwtSecret(), { algorithms: ['HS256'] });
 
     if (!payload?.dealerId) {
       throw new UnauthorizedException('Invalid dealer token');

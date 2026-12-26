@@ -160,9 +160,194 @@ export class DealerManpowerService {
       .getMany();
   }
 
-  async createRequirement(body: any, user: any) {
+
+  private dealerVisibleRequirement(
+    item: DealerManpowerRequirement,
+  ) {
+    return {
+      id: item.id,
+      serviceId: item.serviceId,
+      serviceName: item.serviceNameSnapshot || item.designation,
+      designation: item.designation,
+      vacancies: item.vacancies,
+      employmentType: item.employmentType,
+      workCity: item.workCity,
+      workAddress: item.workAddress,
+      experienceRequired: item.experienceRequired,
+      qualificationRequired: item.qualificationRequired,
+      jobDescription: item.jobDescription,
+      minimumSalary: item.minimumSalary,
+      maximumSalary: item.maximumSalary,
+      expectedJoiningDate: item.expectedJoiningDate,
+      dealerRemarks: item.dealerRemarks,
+      hiringChargePerCandidate: item.hiringChargePerCandidate,
+      totalHiringCharge: item.totalHiringCharge,
+      status: item.status,
+      source: item.source,
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+    };
+  }
+
+  async listDealerHiringServices(dealerId: number) {
+    await this.getActiveDealer(dealerId);
+
+    const services = await this.dataSource
+      .getRepository(DealerManpowerHiringService)
+      .find({
+        where: { isActive: true },
+        order: {
+          displayOrder: 'ASC',
+          name: 'ASC',
+          id: 'ASC',
+        },
+      });
+
+    return services.map(item => ({
+      id: item.id,
+      name: item.name,
+      description: item.description,
+      hiringCharge: item.hiringCharge,
+    }));
+  }
+
+  async createDealerRequirement(
+    dealerId: number,
+    body: any,
+  ) {
+    const dealer = await this.getActiveDealer(dealerId);
+
+    const item = await this.createRequirement(
+      {
+        clientRequestId: body.clientRequestId,
+        serviceId: body.serviceId,
+        expectedHiringCharge: body.expectedHiringCharge,
+        vacancies: body.vacancies,
+        employmentType: body.employmentType,
+        workCity: body.workCity,
+        workAddress: body.workAddress,
+        experienceRequired: body.experienceRequired,
+        qualificationRequired: body.qualificationRequired,
+        jobDescription: body.jobDescription,
+        minimumSalary: body.minimumSalary,
+        maximumSalary: body.maximumSalary,
+        expectedJoiningDate: body.expectedJoiningDate,
+        dealerRemarks: body.dealerRemarks,
+      },
+      {
+        name: dealer.dealerName,
+      },
+      dealerId,
+    );
+
+    return this.dealerVisibleRequirement(item);
+  }
+
+  async listDealerRequirements(
+    dealerId: number,
+    query: any,
+  ) {
+    await this.getActiveDealer(dealerId);
+
+    const page = this.positiveInteger(
+      query.page ?? 1,
+      'page',
+    );
+
+    const limit = Math.min(
+      50,
+      this.positiveInteger(query.limit ?? 10, 'limit'),
+    );
+
+    if (page > 100000) {
+      throw new BadRequestException('Invalid page');
+    }
+
+    const qb = this.dataSource
+      .getRepository(DealerManpowerRequirement)
+      .createQueryBuilder('r')
+      .where('r.dealerId = :dealerId', { dealerId })
+      .andWhere('r.isHidden = false')
+      .andWhere('r.serviceId IS NOT NULL');
+
+    if (query.status) {
+      const status = String(query.status).toUpperCase();
+
+      if (!Object.values(Status).includes(status as Status)) {
+        throw new BadRequestException('Invalid status');
+      }
+
+      qb.andWhere('r.status = :status', { status });
+    }
+
+    const [items, total] = await qb
+      .orderBy('r.createdAt', 'DESC')
+      .addOrderBy('r.id', 'DESC')
+      .skip((page - 1) * limit)
+      .take(limit)
+      .getManyAndCount();
+
+    return {
+      data: items.map(
+        item => this.dealerVisibleRequirement(item),
+      ),
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    };
+  }
+
+  async getDealerRequirement(
+    dealerId: number,
+    requirementId: number,
+  ) {
+    await this.getActiveDealer(dealerId);
+
+    const item = await this.dataSource
+      .getRepository(DealerManpowerRequirement)
+      .findOne({
+        where: {
+          id: requirementId,
+          dealerId,
+          isHidden: false,
+        },
+      });
+
+    if (!item || item.serviceId == null) {
+      throw new NotFoundException(
+        'Hiring request not found',
+      );
+    }
+
+    return this.dealerVisibleRequirement(item);
+  }
+
+  async createRequirement(
+    body: any,
+    user: any,
+    portalDealerId?: number,
+  ) {
+    const isDealerPortal = portalDealerId !== undefined;
+
+    let clientRequestId: string | null = null;
+
+    if (isDealerPortal) {
+      const value = body.clientRequestId;
+
+      if (
+        typeof value !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+      ) {
+        throw new BadRequestException(
+          'Valid client request reference is required',
+        );
+      }
+
+      clientRequestId = value.toLowerCase();
+    }
     const dealerId = this.positiveInteger(
-      body.dealerId,
+      isDealerPortal ? portalDealerId : body.dealerId,
       'dealer',
     );
 
@@ -231,6 +416,46 @@ export class DealerManpowerService {
         DealerManpowerRequirementHistory,
       );
 
+      if (clientRequestId) {
+        await manager.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [
+            `dealer-manpower:${dealerId}:${clientRequestId}`,
+          ],
+        );
+
+        const existing = await repo.findOne({
+          where: {
+            dealerId,
+            clientRequestId,
+          },
+        });
+
+        if (existing) {
+          if (existing.isHidden) {
+            throw new BadRequestException(
+              'This request reference is no longer available',
+            );
+          }
+
+          if (
+            existing.serviceId !== serviceId ||
+            existing.vacancies !== vacancies ||
+            Math.abs(
+              Number(existing.hiringChargePerCandidate) -
+              Number(body.expectedHiringCharge)
+            ) > 0.00001 ||
+            !Number.isFinite(Number(body.expectedHiringCharge))
+          ) {
+            throw new BadRequestException(
+              'Request reference already used for another hiring request',
+            );
+          }
+
+          return existing;
+        }
+      }
+
       const hiringService = await manager
         .getRepository(DealerManpowerHiringService)
         .findOne({
@@ -292,6 +517,7 @@ export class DealerManpowerService {
       const item = await repo.save(
         repo.create({
           dealerId,
+          clientRequestId,
           serviceId: hiringService.id,
           serviceNameSnapshot: hiringService.name,
           designation: hiringService.name,
@@ -323,10 +549,14 @@ export class DealerManpowerService {
             body.expectedJoiningDate,
           ),
           dealerRemarks: this.text(body.dealerRemarks),
-          internalRemarks: this.text(body.internalRemarks),
+          internalRemarks: isDealerPortal
+            ? null
+            : this.text(body.internalRemarks),
           status: Status.PENDING,
-          source: DealerManpowerRequirementSource.CRM,
-          createdBy: user?.id || null,
+          source: isDealerPortal
+            ? DealerManpowerRequirementSource.DEALER_PORTAL
+            : DealerManpowerRequirementSource.CRM,
+          createdBy: isDealerPortal ? null : user?.id || null,
           createdByName: user?.name || null,
           isHidden: false,
         }),
@@ -337,8 +567,8 @@ export class DealerManpowerService {
           requirementId: item.id,
           previousStatus: null,
           newStatus: Status.PENDING,
-          actorType: 'CRM',
-          actorId: user?.id || null,
+          actorType: isDealerPortal ? 'DEALER_PORTAL' : 'CRM',
+          actorId: isDealerPortal ? dealerId : user?.id || null,
           actorName: user?.name || null,
           remarks: 'Requirement created',
         }),
