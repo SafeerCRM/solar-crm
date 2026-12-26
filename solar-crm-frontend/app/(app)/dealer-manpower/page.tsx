@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
+import Link from 'next/link';
 import { getAuthHeaders } from '@/lib/authHeaders';
 import ManpowerCandidates from './components/ManpowerCandidates';
 
@@ -36,8 +37,17 @@ const STATUS_COLORS: Record<string, string> = {
   CANCELLED: 'bg-slate-200 text-slate-700',
 };
 
+type HiringService = {
+  id: number;
+  name: string;
+  description: string | null;
+  hiringCharge: number | string;
+  isActive: boolean;
+};
+
 const EMPTY_FORM = {
   dealerId: '',
+  serviceId: '',
   designation: '',
   department: '',
   vacancies: '1',
@@ -82,6 +92,10 @@ type ManpowerChange = {
 };
 
 type Requirement = {
+  serviceId?: number | null;
+  serviceNameSnapshot?: string | null;
+  hiringChargePerCandidate?: number | string | null;
+  totalHiringCharge?: number | string | null;
   assignedHrUserId?: number | null;
   assignedHrManager?: HrManager | null;
   changeHistory?: ManpowerChange[];
@@ -216,6 +230,13 @@ export default function DealerManpowerPage() {
 
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [roles, setRoles] = useState<string[]>([]);
+
+  const [hiringServices, setHiringServices] =
+    useState<HiringService[]>([]);
+
+  const [serviceSearch, setServiceSearch] = useState('');
+  const [servicesLoading, setServicesLoading] = useState(false);
+  const [servicesError, setServicesError] = useState('');
 
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ ...EMPTY_FORM });
@@ -417,7 +438,16 @@ export default function DealerManpowerPage() {
 
   function updateForm(key: keyof typeof EMPTY_FORM, value: string) {
     if (editingRequirement) {
-      if (key === 'dealerId' || key === 'employmentModel') return;
+      if (
+        key === 'dealerId' ||
+        key === 'employmentModel' ||
+        key === 'serviceId'
+      ) return;
+
+      if (
+        editingRequirement.serviceId &&
+        ['designation', 'vacancies'].includes(key)
+      ) return;
 
       if (
         key === 'vacancies' &&
@@ -427,7 +457,30 @@ export default function DealerManpowerPage() {
     setForm((previous) => ({ ...previous, [key]: value }));
   }
 
+  async function loadHiringServices() {
+    setServicesLoading(true);
+    setServicesError('');
+    setHiringServices([]);
+
+    try {
+      const res = await axios.get(
+        `${API}/dealer-manpower/services`,
+        { headers: getAuthHeaders() },
+      );
+
+      setHiringServices(
+        Array.isArray(res.data) ? res.data : [],
+      );
+    } catch (err) {
+      setServicesError(errorMessage(err));
+    } finally {
+      setServicesLoading(false);
+    }
+  }
+
   function openForm() {
+    setServiceSearch('');
+    void loadHiringServices();
     setEditingRequirement(null);
     setEditRemarks('');
     setError('');
@@ -475,6 +528,16 @@ export default function DealerManpowerPage() {
       return;
     }
 
+    if (
+      !editingRequirement &&
+      !hiringServices.some(
+        item => String(item.id) === form.serviceId,
+      )
+    ) {
+      setError('Please select an available hiring service');
+      return;
+    }
+
     setSaving(true);
     setError('');
     setSuccess('');
@@ -483,6 +546,8 @@ export default function DealerManpowerPage() {
       const payload = {
         ...form,
         dealerId: Number(form.dealerId),
+        serviceId: form.serviceId
+          ? Number(form.serviceId) : null,
         vacancies: Number(form.vacancies),
         minimumSalary: form.minimumSalary === ''
           ? null : Number(form.minimumSalary),
@@ -494,6 +559,7 @@ export default function DealerManpowerPage() {
         const {
           dealerId,
           employmentModel,
+          serviceId,
           ...editableFields
         } = payload;
 
@@ -523,7 +589,14 @@ export default function DealerManpowerPage() {
       } else {
         await axios.post(
           `${API}/dealer-manpower/requirements`,
-          payload,
+          {
+            ...payload,
+            expectedHiringCharge: Number(
+              hiringServices.find(
+                item => String(item.id) === form.serviceId,
+              )?.hiringCharge,
+            ),
+          },
           { headers: getAuthHeaders() }
         );
 
@@ -640,6 +713,27 @@ export default function DealerManpowerPage() {
     }
   }
 
+  const selectedHiringService = hiringServices.find(
+    item => String(item.id) === form.serviceId,
+  );
+
+  const filteredHiringServices = hiringServices.filter(
+    item => `${item.name} ${item.description || ''}`
+      .toLowerCase()
+      .includes(serviceSearch.trim().toLowerCase()),
+  );
+
+  const hiringTotal =
+    Number(selectedHiringService?.hiringCharge || 0) *
+    Math.max(0, Number(form.vacancies) || 0);
+
+  const hiringMoney = (value: number | string) =>
+    Number(value).toLocaleString('en-IN', {
+      style: 'currency',
+      currency: 'INR',
+      maximumFractionDigits: 2,
+    });
+
   const summaryCards = [
     { key: 'ALL', title: 'Total Requirements', color: 'text-slate-900' },
     { key: 'PENDING', title: 'Pending Approval', color: 'text-amber-600' },
@@ -661,9 +755,19 @@ export default function DealerManpowerPage() {
                 Dealer Manpower
               </h1>
               <p className="mt-2 text-sm text-slate-200">
-                Manage dealer recruitment and outsourced staffing requirements.
+                Manage dealer hiring services, recruitment requests and service fulfilment.
               </p>
             </div>
+
+            <div className="flex flex-wrap gap-3">
+              {roles.includes('OWNER') && (
+                <Link
+                  href="/dealer-manpower/settings"
+                  className="rounded-xl border border-white/40 px-4 py-3 text-sm font-bold text-white hover:bg-white/10"
+                >
+                  Hiring Service Settings
+                </Link>
+              )}
 
             <button
               onClick={openForm}
@@ -671,6 +775,7 @@ export default function DealerManpowerPage() {
             >
               + New Requirement
             </button>
+            </div>
           </div>
         </section>
 
@@ -839,7 +944,17 @@ export default function DealerManpowerPage() {
                   <div className="mt-4 grid grid-cols-2 gap-4 text-sm">
                     <div>
                       <p className="text-slate-500">Employment Model</p>
-                      <p className="font-semibold">{label(item.employmentModel)}</p>
+                      <p className="font-semibold">
+                        {item.serviceId
+                          ? 'Hiring Service'
+                          : label(item.employmentModel)}
+                      </p>
+
+                      {item.totalHiringCharge != null && (
+                        <p className="mt-1 font-bold text-emerald-700">
+                          {hiringMoney(item.totalHiringCharge)}
+                        </p>
+                      )}
                     </div>
                     <div>
                       <p className="text-slate-500">Vacancies</p>
@@ -1027,37 +1142,135 @@ export default function DealerManpowerPage() {
               </Field>
               )}
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                {[
-                  {
-                    value: 'RECRUITMENT',
-                    title: 'Recruitment',
-                    description: 'Dealer employs and pays the selected staff.',
-                  },
-                  {
-                    value: 'OUTSOURCING',
-                    title: 'Outsourcing',
-                    description: 'Aditya Solars employs staff and supplies them to the dealer.',
-                  },
-                ].map((option) => (
-                  <button
-                    key={option.value}
-                    type="button"
-                    disabled={!!editingRequirement || saving}
-                    onClick={() => updateForm('employmentModel', option.value)}
-                    className={`rounded-xl border-2 p-4 text-left ${
-                      form.employmentModel === option.value
-                        ? 'border-blue-600 bg-blue-50'
-                        : 'border-slate-200'
-                    }`}
-                  >
-                    <p className="font-bold">{option.title}</p>
-                    <p className="mt-1 text-xs text-slate-600">
-                      {option.description}
-                    </p>
-                  </button>
-                ))}
-              </div>
+              {!editingRequirement && (
+                <Field title="Select Hiring Service *">
+                  <div className="space-y-3">
+                    {servicesError && (
+                      <div className="rounded-xl bg-red-50 p-3 text-sm text-red-700">
+                        {servicesError}
+                        <button
+                          type="button"
+                          onClick={loadHiringServices}
+                          className="ml-3 font-bold underline"
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    )}
+
+                    {selectedHiringService ? (
+                      <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
+                        <div className="flex justify-between gap-3">
+                          <div>
+                            <p className="font-bold">
+                              {selectedHiringService.name}
+                            </p>
+                            <p className="mt-1 text-sm text-slate-600">
+                              {selectedHiringService.description}
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => setForm(previous => ({
+                              ...previous,
+                              serviceId: '',
+                              designation: '',
+                            }))}
+                            className="text-sm font-bold text-blue-700"
+                          >
+                            Change
+                          </button>
+                        </div>
+
+                        <p className="mt-3 text-lg font-bold text-blue-800">
+                          {hiringMoney(selectedHiringService.hiringCharge)}
+                        </p>
+
+                        <p className="text-xs text-slate-600">
+                          One-time hiring charge per candidate
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <input
+                          className={inputClass}
+                          value={serviceSearch}
+                          onChange={e => setServiceSearch(e.target.value)}
+                          placeholder="Search hiring services..."
+                        />
+
+                        <div className="max-h-64 overflow-y-auto rounded-xl border">
+                          {servicesLoading ? (
+                            <p className="p-4 text-sm text-slate-500">
+                              Loading hiring services...
+                            </p>
+                          ) : filteredHiringServices.length === 0 ? (
+                            <div className="p-4 text-sm text-slate-500">
+                              No available hiring services found.
+                              {roles.includes('OWNER') && (
+                                <Link
+                                  href="/dealer-manpower/settings"
+                                  className="ml-2 font-bold text-blue-700"
+                                >
+                                  Manage Services
+                                </Link>
+                              )}
+                            </div>
+                          ) : filteredHiringServices.map(item => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              disabled={saving}
+                              onClick={() => setForm(previous => ({
+                                ...previous,
+                                serviceId: String(item.id),
+                                designation: item.name,
+                                employmentModel: 'RECRUITMENT',
+                              }))}
+                              className="flex w-full items-center justify-between gap-3 border-b p-4 text-left hover:bg-blue-50"
+                            >
+                              <div>
+                                <p className="font-bold">{item.name}</p>
+                                <p className="text-xs text-slate-500">
+                                  {item.description}
+                                </p>
+                              </div>
+
+                              <p className="whitespace-nowrap font-bold text-blue-700">
+                                {hiringMoney(item.hiringCharge)}
+                              </p>
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </Field>
+              )}
+
+              {editingRequirement?.serviceId && (
+                <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
+                  <p className="text-xs font-semibold text-blue-700">
+                    Agreed Hiring Charges · Locked
+                  </p>
+
+                  <p className="mt-1 font-bold">
+                    {editingRequirement.serviceNameSnapshot}
+                  </p>
+
+                  <p className="mt-2 text-sm text-slate-600">
+                    {hiringMoney(editingRequirement.hiringChargePerCandidate ?? 0)}
+                    {' × '}
+                    {editingRequirement.vacancies} candidate(s)
+                  </p>
+
+                  <p className="mt-1 text-xl font-bold text-blue-800">
+                    {hiringMoney(editingRequirement.totalHiringCharge ?? 0)}
+                  </p>
+                </div>
+              )}
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field title="Designation *">
@@ -1065,6 +1278,11 @@ export default function DealerManpowerPage() {
                     required
                     maxLength={150}
                     className={inputClass}
+                    disabled={
+                      saving ||
+                      !editingRequirement ||
+                      !!editingRequirement.serviceId
+                    }
                     value={form.designation}
                     onChange={(e) => updateForm('designation', e.target.value)}
                     placeholder="e.g. Sales Executive"
@@ -1087,11 +1305,40 @@ export default function DealerManpowerPage() {
                     min="1"
                     max="10000"
                     className={inputClass}
-                    disabled={saving || (!!editingRequirement && editingRequirement.status !== 'PENDING')}
+                    disabled={
+                      saving ||
+                      (!!editingRequirement && (
+                        !!editingRequirement.serviceId ||
+                        editingRequirement.status !== 'PENDING'
+                      ))
+                    }
                     value={form.vacancies}
                     onChange={(e) => updateForm('vacancies', e.target.value)}
                   />
                 </Field>
+
+                {!editingRequirement && selectedHiringService && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 sm:col-span-2">
+                    <p className="text-xs font-semibold text-emerald-700">
+                      Total Hiring Charge
+                    </p>
+
+                    <p className="mt-1 text-sm text-slate-600">
+                      {hiringMoney(selectedHiringService.hiringCharge)}
+                      {' × '}
+                      {form.vacancies || '0'} candidate(s)
+                    </p>
+
+                    <p className="mt-1 text-2xl font-bold text-emerald-800">
+                      {hiringMoney(hiringTotal)}
+                    </p>
+
+                    <p className="mt-2 text-xs text-slate-500">
+                      One-time recruitment service charge.
+                      Candidate salary is separate and payable by the dealer.
+                    </p>
+                  </div>
+                )}
 
                 <Field title="Employment Type">
                   <select
@@ -1258,7 +1505,17 @@ export default function DealerManpowerPage() {
 
               <div className="grid grid-cols-2 gap-4 rounded-xl bg-slate-50 p-4 text-sm">
                 {[
-                  ['Employment Model', label(detail.employmentModel)],
+                  ['Employment Model', detail.serviceId
+                    ? 'Hiring Service'
+                    : label(detail.employmentModel)],
+                  ['Hiring Charge Per Candidate',
+                    detail.hiringChargePerCandidate != null
+                      ? hiringMoney(detail.hiringChargePerCandidate)
+                      : 'Not configured'],
+                  ['Total Hiring Charge',
+                    detail.totalHiringCharge != null
+                      ? hiringMoney(detail.totalHiringCharge)
+                      : 'Not configured'],
                   ['Employment Type', label(detail.employmentType)],
                   ['Vacancies', detail.vacancies],
                   ['Department', detail.department],

@@ -37,6 +37,33 @@ export class DealerManpowerRequirement {
   @Column({ type: 'int' })
   dealerId: number;
 
+  @Column({ type: 'int', nullable: true })
+  serviceId: number | null;
+
+  @Column({
+    type: 'varchar',
+    length: 150,
+    nullable: true,
+  })
+  serviceNameSnapshot: string | null;
+
+  @Column({
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    nullable: true,
+  })
+  hiringChargePerCandidate: number | null;
+
+  @Column({
+    type: 'decimal',
+    precision: 14,
+    scale: 2,
+    nullable: true,
+  })
+  totalHiringCharge: number | null;
+
+
   @Column({ type: 'varchar', length: 150 })
   designation: string;
 

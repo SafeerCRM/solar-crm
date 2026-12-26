@@ -1,4 +1,8 @@
 import {
+  DealerManpowerHiringService,
+} from './dealer-manpower-service.entity';
+
+import {
   Injectable,
   BadRequestException,
   NotFoundException,
@@ -164,30 +168,13 @@ export class DealerManpowerService {
 
     await this.getActiveDealer(dealerId);
 
-    const designation = this.limitedText(
-      body.designation,
-      'Designation',
+    const serviceId = this.positiveInteger(
+      body.serviceId,
+      'hiring service',
     );
 
-    if (!designation) {
-      throw new BadRequestException(
-        'Designation is required',
-      );
-    }
-
-    const employmentModel = String(
-      body.employmentModel || '',
-    ).trim().toUpperCase();
-
-    if (
-      !Object.values(DealerManpowerModel).includes(
-        employmentModel as DealerManpowerModel,
-      )
-    ) {
-      throw new BadRequestException(
-        'Invalid employment model',
-      );
-    }
+    const employmentModel =
+      DealerManpowerModel.RECRUITMENT;
 
     const employmentType = String(
       body.employmentType || 'FULL_TIME',
@@ -244,10 +231,72 @@ export class DealerManpowerService {
         DealerManpowerRequirementHistory,
       );
 
+      const hiringService = await manager
+        .getRepository(DealerManpowerHiringService)
+        .findOne({
+          where: {
+            id: serviceId,
+            isActive: true,
+          },
+          lock: { mode: 'pessimistic_read' },
+        });
+
+      if (!hiringService) {
+        throw new BadRequestException(
+          'Selected hiring service is unavailable',
+        );
+      }
+
+      const chargePaise = Math.round(
+        Number(hiringService.hiringCharge) * 100,
+      );
+
+      const expectedCharge =
+        body.expectedHiringCharge;
+
+      if (
+        expectedCharge === undefined ||
+        expectedCharge === null ||
+        !['number', 'string'].includes(typeof expectedCharge) ||
+        String(expectedCharge).trim() === '' ||
+        !Number.isFinite(Number(expectedCharge)) ||
+        Math.abs(
+          Number(expectedCharge) * 100 -
+          chargePaise
+        ) > 0.001
+      ) {
+        throw new BadRequestException(
+          'Hiring charge has changed or was not confirmed. Please reopen the request form and review the latest price.',
+        );
+      }
+
+      const totalPaise = chargePaise * vacancies;
+
+      if (
+        !Number.isSafeInteger(chargePaise) ||
+        chargePaise < 0 ||
+        !Number.isSafeInteger(totalPaise) ||
+        totalPaise > 99999999999999
+      ) {
+        throw new BadRequestException(
+          'Invalid total hiring charge',
+        );
+      }
+
+      const hiringChargePerCandidate =
+        chargePaise / 100;
+
+      const totalHiringCharge =
+        totalPaise / 100;
+
       const item = await repo.save(
         repo.create({
           dealerId,
-          designation,
+          serviceId: hiringService.id,
+          serviceNameSnapshot: hiringService.name,
+          designation: hiringService.name,
+          hiringChargePerCandidate,
+          totalHiringCharge,
           department: this.limitedText(
             body.department,
             'Department',
@@ -841,6 +890,28 @@ export class DealerManpowerService {
       }
 
       this.ensureEditableStatus(item.status);
+
+      if (item.serviceId !== null) {
+        if (
+          has('designation') &&
+          String(body.designation ?? '').trim() !==
+            item.designation
+        ) {
+          throw new BadRequestException(
+            'Designation is locked for a priced hiring request',
+          );
+        }
+
+        if (
+          has('vacancies') &&
+          Number(body.vacancies) !== Number(item.vacancies)
+        ) {
+          throw new BadRequestException(
+            'Vacancies are locked for a priced hiring request',
+          );
+        }
+      }
+
 
       const patch: Partial<DealerManpowerRequirement> = {};
 

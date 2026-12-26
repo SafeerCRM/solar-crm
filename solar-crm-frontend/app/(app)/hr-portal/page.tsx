@@ -7,7 +7,7 @@ const sections = [
     title: 'Dealer Manpower Recruitment',
     href: '/dealer-manpower',
     description:
-      'Manage dealer staffing requirements, HR assignments, recruitment and outsourced employees.',
+      'Manage dealer hiring requests, HR assignments, candidate sourcing and recruitment services.',
     disabled: false,
   },
 

@@ -29,9 +29,14 @@ import { DealerManpowerCandidateHistory } from './dealer-manpower-candidate-hist
 import { DealerManpowerCandidateService } from './dealer-manpower-candidate.service';
 import { DealerManpowerCandidateController } from './dealer-manpower-candidate.controller';
 
+import { DealerManpowerHiringService } from './dealer-manpower-service.entity';
+import { DealerManpowerCatalogueService } from './dealer-manpower-catalogue.service';
+import { DealerManpowerCatalogueController } from './dealer-manpower-catalogue.controller';
+
 @Module({
   imports: [
     TypeOrmModule.forFeature([
+      DealerManpowerHiringService,
       RecruitmentCandidate,
       DealerManpowerCandidate,
       DealerManpowerCandidateHistory,
@@ -43,13 +48,15 @@ import { DealerManpowerCandidateController } from './dealer-manpower-candidate.c
     ]),
   ],
   controllers: [
+    DealerManpowerCatalogueController,
     DealerManpowerController,
     DealerManpowerCandidateController,
   ],
   providers: [
+    DealerManpowerCatalogueService,
     DealerManpowerService,
     DealerManpowerCandidateService,
   ],
-  exports: [DealerManpowerService],
+  exports: [DealerManpowerService, DealerManpowerCatalogueService],
 })
 export class DealerManpowerModule {}
