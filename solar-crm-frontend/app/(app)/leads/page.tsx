@@ -743,11 +743,25 @@ solarMitraId:
       ? responseData
       : [];
 
-    setLeads(data);
-    setFilteredLeads(data);
-    setLeadTotal(Number(responseData.total || data.length));
-    setLeadPage(Number(responseData.page || pageNumber));
-    setLeadTotalPages(Number(responseData.totalPages || 1));
+   const resolvedPage = Number(responseData.page || pageNumber);
+
+setLeads(data);
+setFilteredLeads(data);
+setLeadTotal(Number(responseData.total || data.length));
+setLeadPage(resolvedPage);
+setLeadTotalPages(Number(responseData.totalPages || 1));
+
+try {
+  sessionStorage.setItem(
+    LEAD_FILTER_STORAGE_KEY,
+    JSON.stringify({
+      ...activeFilters,
+      leadPage: resolvedPage,
+    }),
+  );
+} catch (storageError) {
+  console.error('Unable to save lead list state', storageError);
+}
   } catch (err) {
     if (requestId !== leadFetchRequestId.current) {
       return;
