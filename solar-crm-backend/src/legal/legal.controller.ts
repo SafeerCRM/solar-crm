@@ -41,6 +41,43 @@ export class LegalController {
     return this.legalService.createCase(body, user);
   }
 
+  @Get('upcoming-hearings')
+  getUpcomingHearings(
+    @Query('days') days: string,
+    @CurrentUser() user: any,
+  ) {
+    return this.legalService.getUpcomingHearings(
+      days,
+      user,
+    );
+  }
+
+  @Get('calendar')
+  getCalendar(
+    @Query('month') month: string,
+    @CurrentUser() user: any,
+  ) {
+    return this.legalService.getCalendar(month, user);
+  }
+
+  @Get('lookups/advisors')
+  lookupLegalAdvisors(
+    @Query('search') search: string,
+  ) {
+    return this.legalService.lookupLegalAdvisors(
+      search,
+    );
+  }
+
+  @Get('lookups/projects')
+  lookupLegalProjects(
+    @Query('search') search: string,
+  ) {
+    return this.legalService.lookupLegalProjects(
+      search,
+    );
+  }
+
   @Get('cases')
   listCases(
     @Query() query: any,

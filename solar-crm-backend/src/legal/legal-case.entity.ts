@@ -83,6 +83,22 @@ export class LegalCase {
   @Column({ type: 'varchar', length: 150, nullable: true })
   externalCaseNumber: string | null;
 
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  filingNumber: string | null;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  firNumber: string | null;
+
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  cnrNumber: string | null;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  actName: string | null;
+
+  @Column({ type: 'varchar', length: 150, nullable: true })
+  actSection: string | null;
+
+
   @Column({ type: 'date', nullable: true })
   filingDate: string | null;
 

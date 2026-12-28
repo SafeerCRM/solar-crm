@@ -297,6 +297,36 @@ if (
   return value;
 };
 
+const filingNumber = validateOptionalText(
+  body.filingNumber,
+  'Filing number',
+  100,
+);
+
+const firNumber = validateOptionalText(
+  body.firNumber,
+  'FIR number',
+  100,
+);
+
+const cnrNumber = validateOptionalText(
+  body.cnrNumber,
+  'CNR number',
+  16,
+);
+
+const actName = validateOptionalText(
+  body.actName,
+  'Act name',
+  255,
+);
+
+const actSection = validateOptionalText(
+  body.actSection,
+  'Act section',
+  150,
+);
+
 const filingDate = validateDate(
   body.filingDate,
   'Filing date',
@@ -307,7 +337,7 @@ const nextHearingDate = validateDate(
   'Next hearing date',
 );
 
-    
+
 return this.dataSource.transaction(async (manager) => {
   const sequenceResult: Array<{ id: string }> =
     await manager.query(
@@ -347,12 +377,18 @@ const insertedCases: LegalCase[] = await manager.query(
     remarks,
     "isConfidential",
     "createdBy",
-    "updatedBy"
+    "updatedBy",
+    "filingNumber",
+    "firNumber",
+    "cnrNumber",
+    "actName",
+    "actSection"
   )
   VALUES (
     $1, $2, $3, $4, $5, $6,
     $7, $8, $9, $10, $11, $12,
-    $13, $14, $15, $16, $17, $18
+    $13, $14, $15, $16, $17, $18,
+    $19, $20, $21, $22, $23
   )
   RETURNING *
   `,
@@ -377,6 +413,11 @@ const insertedCases: LegalCase[] = await manager.query(
     isConfidential,
     user.id,
     user.id,
+    filingNumber,
+    firNumber,
+    cnrNumber,
+    actName,
+    actSection,
   ],
 );
 
@@ -385,8 +426,462 @@ return insertedCases[0];
 
   }
 
-  
-async listCases(query: any, user: any) {
+
+async getCalendar(
+    month: string,
+    user: any,
+    upcomingRange?: {
+      startDate: string;
+      endDate: string;
+    },
+  ) {
+    if (
+      typeof month !== 'string' ||
+      !/^[1-9][0-9]{3}-(0[1-9]|1[0-2])$/.test(month)
+    ) {
+      throw new BadRequestException(
+        'Month must use YYYY-MM format',
+      );
+    }
+
+    const [year, monthNumber] = month.split('-').map(Number);
+
+    const startDate =
+      upcomingRange?.startDate ?? `${month}-01`;
+
+    const endDate =
+      upcomingRange?.endDate ??
+      new Date(
+        Date.UTC(year, monthNumber, 1),
+      ).toISOString().slice(0, 10);
+
+    const rolesValue = user?.roles ?? user?.role;
+
+    const roles = Array.isArray(rolesValue)
+      ? rolesValue
+      : typeof rolesValue === 'string'
+        ? rolesValue.split(',').map((role) => role.trim())
+        : [];
+
+    const userId = Number(
+      user?.userId ?? user?.sub ?? user?.id,
+    );
+
+    const isOwner = roles.includes(UserRole.OWNER);
+
+    const isAdvisor =
+      roles.includes(UserRole.LEGAL_ADVISOR) &&
+      Number.isSafeInteger(userId) &&
+      userId > 0;
+
+    const accessCondition = isOwner
+      ? 'TRUE'
+      : isAdvisor
+        ? '(c."isConfidential" = false OR c."assignedAdvisorId" = $3)'
+        : 'c."isConfidential" = false';
+
+    const parameters: any[] = [startDate, endDate];
+
+    if (!isOwner && isAdvisor) {
+      parameters.push(userId);
+    }
+
+    const rows = await this.dataSource.query(
+      `
+      WITH accessible_cases AS (
+        SELECT
+          c.id,
+          c."caseNumber",
+          c.title,
+          c."caseType",
+          c.status,
+          c.priority,
+          c."courtOrAuthority",
+          c."assignedAdvisorId",
+          c."isConfidential",
+          c."nextHearingDate"
+        FROM public.legal_case c
+        WHERE c."isArchived" = false
+          AND ${accessCondition}
+          ${
+            upcomingRange
+              ? `AND c.status::text NOT IN (
+                  'SETTLED', 'WITHDRAWN', 'CLOSED'
+                )`
+              : ''
+          }
+      ),
+      calendar_events AS (
+        SELECT
+          c.id AS "caseId",
+          h."hearingDate" AS "eventDate",
+          h.id AS "hearingId",
+          h.status::text AS "hearingStatus",
+          COALESCE(
+            h."courtOrAuthority",
+            c."courtOrAuthority"
+          ) AS "eventCourt",
+          'HEARING'::text AS source,
+          1 AS "sourcePriority"
+        FROM accessible_cases c
+        INNER JOIN public.legal_case_hearing h
+          ON h."caseId" = c.id
+        WHERE h."hearingDate" >= $1::date
+          AND h."hearingDate" < $2::date
+
+
+        UNION ALL
+
+        SELECT
+          c.id,
+          c."nextHearingDate",
+          NULL::integer,
+          'SCHEDULED'::text,
+          c."courtOrAuthority",
+          'NEXT_HEARING'::text,
+          2
+        FROM accessible_cases c
+        WHERE c."nextHearingDate" >= $1::date
+          AND c."nextHearingDate" < $2::date
+          AND NOT EXISTS (
+            SELECT 1
+            FROM public.legal_case_hearing h
+            WHERE h."caseId" = c.id
+              AND h."hearingDate" = c."nextHearingDate"
+          )
+
+      ),
+      unique_events AS (
+        SELECT DISTINCT ON ("caseId", "eventDate")
+          *
+        FROM calendar_events
+        ORDER BY
+          "caseId",
+          "eventDate",
+          "sourcePriority",
+          "hearingId" DESC NULLS LAST
+      )
+      SELECT
+        e."caseId",
+        e."eventDate"::text AS date,
+        e."hearingId",
+        e."hearingStatus",
+        e.source,
+        e."eventCourt" AS "courtOrAuthority",
+        c."caseNumber",
+        c.title,
+        c."caseType",
+        c.status AS "caseStatus",
+        c.priority,
+        c."assignedAdvisorId",
+        c."isConfidential"
+      FROM unique_events e
+      INNER JOIN accessible_cases c
+        ON c.id = e."caseId"
+      ${
+        upcomingRange
+          ? `WHERE e."hearingStatus" = 'SCHEDULED'`
+          : ''
+      }
+      ORDER BY e."eventDate", c."caseNumber"
+      `,
+      parameters,
+    );
+
+    const counts: Record<string, number> = {};
+
+    for (const row of rows) {
+      counts[row.date] = (counts[row.date] ?? 0) + 1;
+    }
+
+    return {
+      month,
+      startDate,
+      endDateExclusive: endDate,
+      totalEvents: rows.length,
+      counts,
+      events: rows,
+    };
+  }
+
+  async getUpcomingHearings(days: any, user: any) {
+    const requestedDays =
+      days === undefined ? '7' : days;
+
+    if (
+      typeof requestedDays !== 'string' ||
+      !['1', '7', '30'].includes(requestedDays)
+    ) {
+      throw new BadRequestException(
+        'Days must be 1, 7 or 30',
+      );
+    }
+
+    const numberOfDays = Number(requestedDays);
+
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+
+    const part = (type: string) =>
+      parts.find((item) => item.type === type)?.value ?? '';
+
+    const startDate =
+      `${part('year')}-${part('month')}-${part('day')}`;
+
+    const end = new Date(
+      `${startDate}T00:00:00.000Z`,
+    );
+
+    end.setUTCDate(
+      end.getUTCDate() + numberOfDays,
+    );
+
+    const endDate = end.toISOString().slice(0, 10);
+
+    const result = await this.getCalendar(
+      startDate.slice(0, 7),
+      user,
+      { startDate, endDate },
+    );
+
+    return {
+      days: numberOfDays,
+      startDate,
+      endDateExclusive: endDate,
+      totalEvents: result.totalEvents,
+      counts: result.counts,
+      events: result.events,
+    };
+  }
+
+  async lookupLegalAdvisors(search: any) {
+    if (
+      search !== undefined &&
+      (typeof search !== 'string' || search.length > 100)
+    ) {
+      throw new BadRequestException(
+        'Invalid advisor search',
+      );
+    }
+
+    const term = (search ?? '').trim();
+
+    const qb = this.userRepository
+      .createQueryBuilder('advisor')
+      .select('advisor.id', 'id')
+      .addSelect('advisor.name', 'name')
+      .where('advisor.isHidden = false')
+      .andWhere(
+        ":advisorRole = ANY(string_to_array(advisor.roles, ','))",
+        {
+          advisorRole: UserRole.LEGAL_ADVISOR,
+        },
+      );
+
+    if (term) {
+      const escaped = term.replace(/[\\%_]/g, '\\$&');
+
+      qb.andWhere(
+        "advisor.name ILIKE :search ESCAPE '\\'",
+        {
+          search: `%${escaped}%`,
+        },
+      );
+    }
+
+    const advisors = await qb
+      .orderBy('advisor.name', 'ASC')
+      .addOrderBy('advisor.id', 'ASC')
+      .limit(30)
+      .getRawMany();
+
+    return {
+      items: advisors.map((advisor) => ({
+        id: Number(advisor.id),
+        name: advisor.name,
+      })),
+    };
+  }
+
+  async lookupLegalProjects(search: any) {
+    if (
+      search !== undefined &&
+      (typeof search !== 'string' || search.length > 100)
+    ) {
+      throw new BadRequestException(
+        'Invalid project search',
+      );
+    }
+
+    const term = (search ?? '').trim();
+
+    if (term.length < 2) {
+      return { items: [] };
+    }
+
+    const escaped = term.replace(/[\\%_]/g, '\\$&');
+
+    const qb = this.projectRepository
+      .createQueryBuilder('project')
+      .select([
+        'project.id',
+        'project.projectSerial',
+        'project.customerName',
+        'project.customerPhone',
+        'project.city',
+        'project.branchName',
+        'project.status',
+        'project.projectWorkState',
+        'project.isHidden',
+        'project.cancelledAt',
+      ])
+      .where(
+        new Brackets((sub) => {
+          sub.where(
+            "project.customerName ILIKE :search ESCAPE '\\'",
+          )
+          .orWhere(
+            "project.customerPhone ILIKE :search ESCAPE '\\'",
+          )
+          .orWhere(
+            "project.projectSerial ILIKE :search ESCAPE '\\'",
+          )
+          .orWhere(
+            "project.city ILIKE :search ESCAPE '\\'",
+          )
+          .orWhere(
+            "project.branchName ILIKE :search ESCAPE '\\'",
+          );
+
+          if (
+            /^\d+$/.test(term) &&
+            Number.isSafeInteger(Number(term)) &&
+            Number(term) > 0 &&
+            Number(term) <= 2147483647
+          ) {
+            sub.orWhere('project.id = :projectId', {
+              projectId: Number(term),
+            });
+          }
+        }),
+      )
+      .setParameter('search', `%${escaped}%`)
+      .orderBy('project.id', 'DESC')
+      .take(30);
+
+    const projects = await qb.getMany();
+
+    return {
+      items: projects.map((project) => {
+        const phone = String(
+          project.customerPhone ?? '',
+        ).replace(/\D/g, '');
+
+        return {
+          id: project.id,
+          projectSerial: project.projectSerial,
+          customerName: project.customerName,
+          maskedPhone:
+            phone.length >= 4
+              ? `******${phone.slice(-4)}`
+              : null,
+          city: project.city,
+          branchName: project.branchName,
+          status: project.status,
+          projectWorkState: project.projectWorkState,
+          isHidden: project.isHidden,
+          isCancelled: Boolean(project.cancelledAt),
+        };
+      }),
+    };
+  }
+
+  private async enrichLegalCaseDisplay(
+    cases: LegalCase[],
+  ) {
+    if (!cases.length) return [];
+
+    const advisorIds = [
+      ...new Set(
+        cases
+          .map((item) => item.assignedAdvisorId)
+          .filter((id): id is number => id != null),
+      ),
+    ];
+
+    const projectIds = [
+      ...new Set(
+        cases
+          .map((item) => item.projectId)
+          .filter((id): id is number => id != null),
+      ),
+    ];
+
+    const [advisors, projects] = await Promise.all([
+      advisorIds.length
+        ? this.userRepository
+            .createQueryBuilder('advisor')
+            .select(['advisor.id', 'advisor.name'])
+            .where('advisor.id IN (:...advisorIds)', {
+              advisorIds,
+            })
+            .getMany()
+        : Promise.resolve([]),
+
+      projectIds.length
+        ? this.projectRepository
+            .createQueryBuilder('project')
+            .select([
+              'project.id',
+              'project.customerName',
+              'project.projectSerial',
+              'project.status',
+              'project.isHidden',
+              'project.cancelledAt',
+            ])
+            .where('project.id IN (:...projectIds)', {
+              projectIds,
+            })
+            .getMany()
+        : Promise.resolve([]),
+    ]);
+
+    const advisorMap = new Map(
+      advisors.map((advisor) => [advisor.id, advisor]),
+    );
+
+    const projectMap = new Map(
+      projects.map((project) => [project.id, project]),
+    );
+
+    return cases.map((legalCase) => {
+      const advisor = legalCase.assignedAdvisorId != null
+        ? advisorMap.get(legalCase.assignedAdvisorId)
+        : undefined;
+
+      const project = legalCase.projectId != null
+        ? projectMap.get(legalCase.projectId)
+        : undefined;
+
+      return {
+        ...legalCase,
+        assignedAdvisorName: advisor?.name ?? null,
+        projectCustomerName: project?.customerName ?? null,
+        projectSerial: project?.projectSerial ?? null,
+        linkedProjectStatus: project?.status ?? null,
+        linkedProjectHidden: project?.isHidden ?? null,
+        linkedProjectCancelled: project
+          ? Boolean(project.cancelledAt)
+          : null,
+      };
+    });
+  }
+
+  async listCases(query: any, user: any) {
   if (
     query.status &&
     !Object.values(LegalCaseStatus).includes(query.status)
@@ -431,39 +926,218 @@ async listCases(query: any, user: any) {
       });
     }
 
+    const searchModes = [
+      'GENERAL',
+      'CASE_NUMBER',
+      'PARTY_NAME',
+      'CASE_TYPE',
+      'COURT',
+      'HEARING_DATE',
+      'FILING_DATE',
+      'FILING_NUMBER',
+      'FIR_NUMBER',
+      'CNR_NUMBER',
+      'ACT_SECTION',
+      'ADVOCATE',
+    ];
+
+    const searchBy = query.searchBy ?? 'GENERAL';
+
+    if (
+      typeof searchBy !== 'string' ||
+      !searchModes.includes(searchBy)
+    ) {
+      throw new BadRequestException('Invalid legal search category');
+    }
+
     if (query.search !== undefined) {
-  if (
-    typeof query.search !== 'string' ||
-    query.search.length > 100
-  ) {
-    throw new BadRequestException(
-      'Search must be text and cannot exceed 100 characters',
-    );
-  }
+      if (
+        typeof query.search !== 'string' ||
+        query.search.length > 100
+      ) {
+        throw new BadRequestException(
+          'Search must be text and cannot exceed 100 characters',
+        );
+      }
 
-  const search = query.search.trim();
+      const search = query.search.trim();
 
-  if (search) {
-    const escapedSearch = search.replace(
-      /[\\%_]/g,
-      '\\$&',
-    );
-
-    qb.andWhere(
-      new Brackets((sub) => {
-        sub
-          .where(
-            "legal.title ILIKE :search ESCAPE '\\'",
-            { search: `%${escapedSearch}%` },
-          )
-          .orWhere(
-            "legal.caseNumber ILIKE :search ESCAPE '\\'",
-            { search: `%${escapedSearch}%` },
+      if (search) {
+        if (
+          searchBy === 'HEARING_DATE' ||
+          searchBy === 'FILING_DATE'
+        ) {
+          const parsed = new Date(
+            `${search}T00:00:00.000Z`,
           );
-      }),
-    );
-  }
-}
+
+          if (
+            !/^\d{4}-\d{2}-\d{2}$/.test(search) ||
+            Number.isNaN(parsed.getTime()) ||
+            parsed.toISOString().slice(0, 10) !== search
+          ) {
+            throw new BadRequestException(
+              'Search date must be a valid YYYY-MM-DD date',
+            );
+          }
+
+          if (searchBy === 'FILING_DATE') {
+            qb.andWhere(
+              'legal.filingDate = :searchDate',
+              { searchDate: search },
+            );
+          } else {
+            qb.andWhere(
+              new Brackets((sub) => {
+                sub
+                  .where(
+                    'legal.nextHearingDate = :searchDate',
+                  )
+                  .orWhere(
+                    `EXISTS (
+                      SELECT 1
+                      FROM public.legal_case_hearing h
+                      WHERE h."caseId" = legal.id
+                        AND h."hearingDate" = :searchDate
+                    )`,
+                  );
+              }),
+              { searchDate: search },
+            );
+          }
+        } else {
+          const escapedSearch = search.replace(
+            /[\\%_]/g,
+            '\\$&',
+          );
+
+          const params = {
+            search: `%${escapedSearch}%`,
+          };
+
+          switch (searchBy) {
+            case 'CASE_NUMBER':
+              qb.andWhere(
+                new Brackets((sub) => {
+                  sub
+                    .where(
+                      "legal.caseNumber ILIKE :search ESCAPE '\\'",
+                    )
+                    .orWhere(
+                      "legal.externalCaseNumber ILIKE :search ESCAPE '\\'",
+                    );
+                }),
+                params,
+              );
+              break;
+
+            case 'PARTY_NAME':
+              qb.andWhere(
+                `EXISTS (
+                  SELECT 1
+                  FROM public.legal_case_party p
+                  WHERE p."caseId" = legal.id
+                    AND p."partyName" ILIKE :search ESCAPE '\\'
+                )`,
+                params,
+              );
+              break;
+
+            case 'FILING_NUMBER':
+              qb.andWhere(
+                "legal.filingNumber ILIKE :search ESCAPE '\\'",
+                params,
+              );
+              break;
+
+            case 'FIR_NUMBER':
+              qb.andWhere(
+                "legal.firNumber ILIKE :search ESCAPE '\\'",
+                params,
+              );
+              break;
+
+            case 'CNR_NUMBER':
+              qb.andWhere(
+                "legal.cnrNumber ILIKE :search ESCAPE '\\'",
+                params,
+              );
+              break;
+
+            case 'ACT_SECTION':
+              qb.andWhere(
+                new Brackets((sub) => {
+                  sub
+                    .where(
+                      "legal.actName ILIKE :search ESCAPE '\\'",
+                    )
+                    .orWhere(
+                      "legal.actSection ILIKE :search ESCAPE '\\'",
+                    );
+                }),
+                params,
+              );
+              break;
+
+            case 'ADVOCATE':
+              qb.andWhere(
+                `EXISTS (
+                  SELECT 1
+                  FROM public."user" advisor
+                  WHERE advisor.id = legal."assignedAdvisorId"
+                    AND advisor.name ILIKE :search ESCAPE '\\'
+                )`,
+                params,
+              );
+              break;
+
+            case 'CASE_TYPE':
+              qb.andWhere(
+                "legal.caseType ILIKE :search ESCAPE '\\'",
+                params,
+              );
+              break;
+
+            case 'COURT':
+              qb.andWhere(
+                new Brackets((sub) => {
+                  sub
+                    .where(
+                      "legal.courtOrAuthority ILIKE :search ESCAPE '\\'",
+                    )
+                    .orWhere(
+                      `EXISTS (
+                        SELECT 1
+                        FROM public.legal_case_hearing h
+                        WHERE h."caseId" = legal.id
+                          AND h."courtOrAuthority" ILIKE :search ESCAPE '\\'
+                      )`,
+                    );
+                }),
+                params,
+              );
+              break;
+
+            default:
+              qb.andWhere(
+                new Brackets((sub) => {
+                  sub
+                    .where(
+                      "legal.title ILIKE :search ESCAPE '\\'",
+                    )
+                    .orWhere(
+                      "legal.caseNumber ILIKE :search ESCAPE '\\'",
+                    )
+                    .orWhere(
+                      "legal.externalCaseNumber ILIKE :search ESCAPE '\\'",
+                    );
+                }),
+                params,
+              );
+          }
+        }
+      }
+    }
 
     qb.andWhere('legal.isArchived = false');
 
@@ -497,6 +1171,35 @@ if (!roles.includes(UserRole.OWNER)) {
     );
   } else {
     qb.andWhere('legal.isConfidential = false');
+  }
+}
+
+if (
+  query.scope !== undefined &&
+  !['ALL', 'MY_CASES'].includes(query.scope)
+) {
+  throw new BadRequestException('Invalid legal case scope');
+}
+
+if (query.scope === 'MY_CASES') {
+  if (!Number.isSafeInteger(userId) || userId <= 0) {
+    throw new ForbiddenException('Invalid authenticated user');
+  }
+
+  if (roles.includes(UserRole.LEGAL_ADVISOR)) {
+    qb.andWhere(
+      new Brackets((sub) => {
+        sub
+          .where('legal.createdBy = :myCaseUserId')
+          .orWhere('legal.assignedAdvisorId = :myCaseUserId');
+      }),
+      { myCaseUserId: userId },
+    );
+  } else {
+    qb.andWhere(
+      'legal.createdBy = :myCaseUserId',
+      { myCaseUserId: userId },
+    );
   }
 }
 
@@ -543,7 +1246,12 @@ const limit = Math.min(
       .take(limit)
       .getManyAndCount();
 
-    return { data, total, page, limit };
+    return {
+      data: await this.enrichLegalCaseDisplay(data),
+      total,
+      page,
+      limit,
+    };
   }
 
   async updateCase(id: number, body: any, user: any) {
@@ -562,6 +1270,11 @@ const limit = Math.min(
     'assignedAdvisorId',
     'courtOrAuthority',
     'externalCaseNumber',
+    'filingNumber',
+    'firNumber',
+    'cnrNumber',
+    'actName',
+    'actSection',
     'filingDate',
     'remarks',
     'isConfidential',
@@ -661,6 +1374,46 @@ const limit = Math.min(
     changes.externalCaseNumber = optionalText(
       body.externalCaseNumber,
       'External case number',
+      150,
+    );
+  }
+
+    if (body.filingNumber !== undefined) {
+    changes.filingNumber = optionalText(
+      body.filingNumber,
+      'Filing number',
+      100,
+    );
+  }
+
+  if (body.firNumber !== undefined) {
+    changes.firNumber = optionalText(
+      body.firNumber,
+      'FIR number',
+      100,
+    );
+  }
+
+  if (body.cnrNumber !== undefined) {
+    changes.cnrNumber = optionalText(
+      body.cnrNumber,
+      'CNR number',
+      16,
+    );
+  }
+
+  if (body.actName !== undefined) {
+    changes.actName = optionalText(
+      body.actName,
+      'Act name',
+      255,
+    );
+  }
+
+  if (body.actSection !== undefined) {
+    changes.actSection = optionalText(
+      body.actSection,
+      'Act section',
       150,
     );
   }
@@ -839,7 +1592,10 @@ Object.assign(legalCase, changes);
     throw new NotFoundException('Legal case not found');
   }
 
-  return legalCase;
+  const [result] =
+    await this.enrichLegalCaseDisplay([legalCase]);
+
+  return result;
 }
 
    async addCaseParty(caseId: number, body: any, user: any) {
