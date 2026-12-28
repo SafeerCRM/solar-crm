@@ -300,7 +300,10 @@ proposedSystemKw: '',
       if (latest) {
         setForm({
           scheduledAt: latest.scheduledAt
-            ? new Date(latest.scheduledAt).toISOString().slice(0, 16)
+            ? new Date(
+                new Date(latest.scheduledAt).getTime() +
+                  330 * 60 * 1000,
+              ).toISOString().slice(0, 16)
             : '',
           assignedToName: latest.assignedToName || '',
           meetingType: latest.meetingType || 'SITE_VISIT',
@@ -987,7 +990,9 @@ const updateMeetingRating = async (
         `${backendUrl}/meetings/${latestMeeting.id}`,
         {
           scheduledAt: form.scheduledAt
-            ? new Date(form.scheduledAt).toISOString()
+            ? new Date(
+                `${form.scheduledAt}:00+05:30`,
+              ).toISOString()
             : undefined,
           meetingType: form.meetingType,
           meetingCategory: form.meetingCategory,
@@ -1149,7 +1154,9 @@ if (
         status: selectedAction,
         newScheduledAt:
           selectedAction === 'RESCHEDULED'
-            ? new Date(form.scheduledAt).toISOString()
+            ? new Date(
+                `${form.scheduledAt}:00+05:30`,
+              ).toISOString()
             : undefined,
         gpsPhotoUrl: gpsPhotoUrl || undefined,
         audioUrl: audioUrl || undefined,
