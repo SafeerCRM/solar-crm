@@ -1,3 +1,7 @@
+import { MeetingSiteVisitFeedbackRecoveryService } from './meeting-site-visit-feedback-recovery.service';
+import { MeetingSiteVisitFeedbackResponseService } from './meeting-site-visit-feedback-response.service';
+import { MeetingSiteVisitFeedbackService } from './meeting-site-visit-feedback.service';
+import { MeetingSiteVisitFeedback } from './meeting-site-visit-feedback.entity';
 import { ContractorWhatsappRecoveryService } from './contractor-whatsapp-recovery.service';
 import { ContractorReminderSchedulerService } from './contractor-reminder-scheduler.service';
 import { ContractorReminderSettingsService } from './contractor-reminder-settings.service';
@@ -29,6 +33,7 @@ import {
   imports: [
     forwardRef(() => MeetingAccountabilityModule),
     TypeOrmModule.forFeature([
+      MeetingSiteVisitFeedback,
       ProjectContractorWhatsappConfirmation,
       ComplaintResolutionFeedback,
   WhatsappMessage,
@@ -43,8 +48,8 @@ import {
 
   controllers: [WhatsappController],
 
-  providers: [ContractorWhatsappRecoveryService, ContractorReminderSchedulerService, ContractorReminderSettingsService, ContractorAssignmentWhatsappResponseService, ContractorAssignmentWhatsappService, WhatsappService, ComplaintResolutionFeedbackService],
+  providers: [MeetingSiteVisitFeedbackRecoveryService, MeetingSiteVisitFeedbackResponseService, MeetingSiteVisitFeedbackService, ContractorWhatsappRecoveryService, ContractorReminderSchedulerService, ContractorReminderSettingsService, ContractorAssignmentWhatsappResponseService, ContractorAssignmentWhatsappService, WhatsappService, ComplaintResolutionFeedbackService],
 
-  exports: [ContractorAssignmentWhatsappService, WhatsappService, ComplaintResolutionFeedbackService],
+  exports: [MeetingSiteVisitFeedbackService, ContractorAssignmentWhatsappService, WhatsappService, ComplaintResolutionFeedbackService],
 })
 export class WhatsappModule {}

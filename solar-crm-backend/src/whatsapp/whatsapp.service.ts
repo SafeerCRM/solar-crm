@@ -94,6 +94,21 @@ export class WhatsappService
   private readonly defaultAutomations: WhatsappAutomationDefinition[] = [
 
     {
+      automationKey: 'CUSTOMER_SITE_VISIT_FEEDBACK',
+      name: 'Customer Site Visit Feedback',
+      triggerType: WhatsappAutomationTriggerType.EVENT,
+      recipientType: WhatsappRecipientType.CUSTOMER,
+      templateName: 'customer_site_visit_feedback_hi',
+      templateLanguage: 'hi',
+      triggerOffsetMinutes: null,
+      repeatAfterMinutes: null,
+      maxRepeatCount: null,
+      description:
+        'Request customer satisfaction feedback after a completed site visit and collect the reason for dissatisfaction.',
+    },
+
+
+    {
       automationKey: 'CONTRACTOR_ASSIGNMENT_CONFIRMATION',
       name: 'Contractor Assignment Confirmation',
       triggerType: WhatsappAutomationTriggerType.EVENT,
@@ -2154,6 +2169,92 @@ async executeAutomation(
 
   let components =
     input.components || [];
+
+  if (
+    automation.automationKey ===
+    'CUSTOMER_SITE_VISIT_FEEDBACK'
+  ) {
+    if (this.sendMode !== 'PRODUCTION') {
+      return {
+        sent: false,
+        reason: 'SITE_VISIT_FEEDBACK_PRODUCTION_REQUIRED',
+      };
+    }
+
+    if (
+      templateName !== 'customer_site_visit_feedback_hi' ||
+      templateLanguage !== 'hi'
+    ) {
+      return {
+        sent: false,
+        reason: 'SITE_VISIT_FEEDBACK_TEMPLATE_MISMATCH',
+      };
+    }
+
+    if (
+      automation.recipientType !==
+        WhatsappRecipientType.CUSTOMER ||
+      input.referenceType !==
+        'MEETING_SITE_VISIT_FEEDBACK' ||
+      input.occurrenceKey !== 'site-visit-request' ||
+      !Number.isSafeInteger(Number(input.referenceId)) ||
+      Number(input.referenceId) <= 0
+    ) {
+      return {
+        sent: false,
+        reason: 'SITE_VISIT_FEEDBACK_INVALID_REFERENCE',
+      };
+    }
+
+    const parts: any[] = components;
+
+    const body = parts.find(
+      (part) => part.type === 'body',
+    );
+
+    const validButton = (
+      index: string,
+      expectedPayload: string,
+    ) => {
+      const button = parts.find(
+        (part) =>
+          part.type === 'button' &&
+          part.sub_type === 'quick_reply' &&
+          String(part.index) === index,
+      );
+
+      return (
+        button?.parameters?.length === 1 &&
+        button.parameters[0]?.type === 'payload' &&
+        button.parameters[0]?.payload === expectedPayload
+      );
+    };
+
+    if (
+      parts.length !== 3 ||
+      body?.parameters?.length !== 3 ||
+      !body.parameters.every(
+        (parameter: any) =>
+          parameter.type === 'text' &&
+          typeof parameter.text === 'string' &&
+          parameter.text.trim().length > 0,
+      ) ||
+      !validButton(
+        '0',
+        `MSVF_YES:${input.referenceId}`,
+      ) ||
+      !validButton(
+        '1',
+        `MSVF_NO:${input.referenceId}`,
+      )
+    ) {
+      return {
+        sent: false,
+        reason: 'SITE_VISIT_FEEDBACK_INVALID_COMPONENTS',
+      };
+    }
+  }
+
 
   if (
     [

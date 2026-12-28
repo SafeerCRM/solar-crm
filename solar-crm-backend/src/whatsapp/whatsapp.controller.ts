@@ -1,3 +1,4 @@
+import { MeetingSiteVisitFeedbackResponseService } from './meeting-site-visit-feedback-response.service';
 import { ContractorReminderSettingsService } from './contractor-reminder-settings.service';
 import { ContractorAssignmentWhatsappResponseService } from './contractor-assignment-whatsapp-response.service';
 import { ComplaintResolutionFeedbackService } from './complaint-resolution-feedback.service';
@@ -34,6 +35,9 @@ import {
 export class WhatsappController {
   constructor(
     private readonly complaintFeedbackService: ComplaintResolutionFeedbackService,
+
+    private readonly meetingSiteVisitFeedbackResponseService:
+      MeetingSiteVisitFeedbackResponseService,
 
   private readonly whatsappService: WhatsappService,
 
@@ -421,6 +425,16 @@ async getAutomationManagementAuditHistory(
               payload: message,
             },
           );
+
+        try {
+          await this.meetingSiteVisitFeedbackResponseService
+            .handleIncomingMessage(message);
+        } catch (error) {
+          console.error(
+            'Site visit feedback webhook processing failed',
+            error,
+          );
+        }
 
         try {
           await this.complaintFeedbackService.handleIncomingMessage(

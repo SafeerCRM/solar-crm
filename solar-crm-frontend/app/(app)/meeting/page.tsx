@@ -16,7 +16,16 @@ import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs';
 import { DateCalendar } from '@mui/x-date-pickers/DateCalendar';
 import { getAuthHeaders } from '@/lib/authHeaders';
 
+import {
+  FeedbackCard,
+  feedbackOptions,
+  canViewCustomerFeedback,
+  type SiteVisitFeedback,
+} from '@/app/components/meeting/CustomerSiteVisitFeedback';
+
 type Meeting = {
+  customerFeedback?: SiteVisitFeedback | null;
+  customerFeedbackStatus?: string;
   verificationStatus?:
     | 'PENDING_VERIFICATION'
     | 'INTERESTED'
@@ -115,6 +124,12 @@ const [bulkAssigning, setBulkAssigning] = useState(false);
 const [meetingCategory, setMeetingCategory] = useState('');
 const [meetingStatus, setMeetingStatus] = useState('');
 const [verificationStatus, setVerificationStatus] = useState('ALL');
+
+const [customerFeedbackStatus, setCustomerFeedbackStatus] =
+  useState('ALL');
+
+const showCustomerFeedback =
+  canViewCustomerFeedback(currentUserRoles);
 const [month, setMonth] = useState('');
 const [ratingFrom, setRatingFrom] = useState('');
 const [ratingTo, setRatingTo] = useState('');
@@ -179,6 +194,10 @@ const [calledMeetingIds, setCalledMeetingIds] = useState<number[]>([]);
       setMeetingCategory(parsed.meetingCategory || '');
       setMeetingStatus(parsed.meetingStatus || '');
       setVerificationStatus(parsed.verificationStatus || 'ALL');
+
+      setCustomerFeedbackStatus(
+        parsed.customerFeedbackStatus || 'ALL',
+      );
       setMonth(parsed.month || '');
             setRatingFrom(parsed.ratingFrom || '');
       setRatingTo(parsed.ratingTo || '');
@@ -236,6 +255,7 @@ const saveMeetingFilters = (
       meetingCategory,
 meetingStatus,
 verificationStatus,
+customerFeedbackStatus,
 month,
 pendingFromDays,
 pendingToDays,
@@ -266,6 +286,7 @@ meetingPage: pageNumber,
       meetingCategory,
       meetingStatus,
       verificationStatus,
+      customerFeedbackStatus,
       month,
       pendingFromDays,
       pendingToDays,
@@ -367,6 +388,28 @@ params.followUpFilter = String(
         params.verificationStatus =
           activeFilters.verificationStatus;
       }
+    }
+
+    const feedbackFilter = String(
+      activeFilters.customerFeedbackStatus || 'ALL',
+    );
+
+    const feedbackUser = JSON.parse(
+      localStorage.getItem('user') || '{}',
+    );
+
+    const feedbackRoles = Array.isArray(feedbackUser.roles)
+      ? feedbackUser.roles
+      : [];
+
+    if (
+      canViewCustomerFeedback(feedbackRoles) &&
+      feedbackFilter !== 'ALL' &&
+      feedbackOptions.some(
+        (option) => option.value === feedbackFilter,
+      )
+    ) {
+      params.customerFeedbackStatus = feedbackFilter;
     }
 
     if (String(activeFilters.month || '').trim()) {
@@ -535,6 +578,12 @@ const exportFilteredMeetings = async () => {
 
           status:
             meetingStatus || undefined,
+
+          customerFeedbackStatus:
+            showCustomerFeedback &&
+            customerFeedbackStatus !== 'ALL'
+              ? customerFeedbackStatus
+              : undefined,
 
           verificationStatus:
             verificationStatus !== 'ALL'
@@ -1028,6 +1077,10 @@ const bulkAssignFilteredMeetings = async () => {
   }
 
     const hasAnyFilter =
+    (
+      showCustomerFeedback &&
+      customerFeedbackStatus !== 'ALL'
+    ) ||
     !!meetingManagerId ||
     !!meetingManagerName.trim() ||
     !!meetingStatus ||
@@ -1066,6 +1119,11 @@ const bulkAssignFilteredMeetings = async () => {
         assignedTo: selectedManager.id,
         assignedToName: selectedManager.name,
                 filters: {
+          customerFeedbackStatus:
+            showCustomerFeedback &&
+            customerFeedbackStatus !== 'ALL'
+              ? customerFeedbackStatus
+              : undefined,
           assignedTo: meetingManagerId || undefined,
 
           assignedToName:
@@ -1131,6 +1189,7 @@ pendingToDays:
   setMeetingCategory('');
   setMeetingStatus('');
   setVerificationStatus('ALL');
+  setCustomerFeedbackStatus('ALL');
   setMonth('');
 
     setRatingFrom('');
@@ -1153,6 +1212,7 @@ setMeetingPage(1);
     meetingCategory: '',
     meetingStatus: '',
     verificationStatus: 'ALL',
+    customerFeedbackStatus: 'ALL',
         month: '',
     pendingFromDays: '',
     pendingToDays: '',
@@ -1290,6 +1350,26 @@ setMeetingPage(1);
             <option value="INTERESTED">Interested</option>
             <option value="NOT_INTERESTED">Not Interested</option>
             <option value="FAKE">Fake</option>
+          </select>
+        )}
+
+        {showCustomerFeedback && (
+          <select
+            aria-label="Customer Feedback"
+            value={customerFeedbackStatus}
+            onChange={(e) =>
+              setCustomerFeedbackStatus(e.target.value)
+            }
+            className="rounded border border-gray-400 bg-white p-2"
+          >
+            {feedbackOptions.map((option) => (
+              <option
+                key={option.value}
+                value={option.value}
+              >
+                {option.label}
+              </option>
+            ))}
           </select>
         )}
 
@@ -1616,6 +1696,24 @@ setMeetingPage(1);
               <div className="mt-2">
                 {renderMeetingRating(m)}
                 {renderMeetingVerification(m)}
+
+                  {showCustomerFeedback &&
+                    m.customerFeedbackStatus &&
+                    (
+                      m.customerFeedback ||
+                      (
+                        m.meetingType === 'SITE_VISIT' &&
+                        [
+                          'COMPLETED',
+                          'CONVERTED_TO_PROJECT',
+                        ].includes(m.status)
+                      )
+                    ) && (
+                      <FeedbackCard
+                        feedback={m.customerFeedback}
+                        status={m.customerFeedbackStatus}
+                      />
+                    )}
               </div>
 
               {followUpFilter ===
@@ -1786,6 +1884,24 @@ setMeetingPage(1);
                   <div className="py-1">
                     {renderMeetingRating(m)}
                 {renderMeetingVerification(m)}
+
+                  {showCustomerFeedback &&
+                    m.customerFeedbackStatus &&
+                    (
+                      m.customerFeedback ||
+                      (
+                        m.meetingType === 'SITE_VISIT' &&
+                        [
+                          'COMPLETED',
+                          'CONVERTED_TO_PROJECT',
+                        ].includes(m.status)
+                      )
+                    ) && (
+                      <FeedbackCard
+                        feedback={m.customerFeedback}
+                        status={m.customerFeedbackStatus}
+                      />
+                    )}
                   </div>
 
                   <p className="break-words">

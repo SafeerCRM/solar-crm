@@ -13,6 +13,11 @@ import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs';
 import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import { MobileTimePicker } from '@mui/x-date-pickers/MobileTimePicker';
 
+import {
+  FeedbackHistory,
+  type SiteVisitFeedback,
+} from '@/app/components/meeting/CustomerSiteVisitFeedback';
+
 type Meeting = {
   id: number;
   meetingGroupId?: number | null;
@@ -70,6 +75,8 @@ proposedSystemKw?: number | null;
 };
 
 type DetailResponse = {
+  customerFeedback?: SiteVisitFeedback | null;
+  customerFeedbackHistory?: SiteVisitFeedback[];
   latestMeeting: Meeting;
   history: Meeting[];
 };
@@ -176,6 +183,11 @@ export default function MeetingDetailPage() {
 
   const [latestMeeting, setLatestMeeting] = useState<Meeting | null>(null);
   const [history, setHistory] = useState<Meeting[]>([]);
+
+  const [
+    customerFeedbackHistory,
+    setCustomerFeedbackHistory,
+  ] = useState<SiteVisitFeedback[] | null>(null);
   const [calculators, setCalculators] = useState<CalculatorResult[]>([]);
   const [materialOptions, setMaterialOptions] = useState<{
   panels: { id: number; label: string }[];
@@ -278,6 +290,12 @@ proposedSystemKw: '',
 
       setLatestMeeting(latest);
       setHistory(timeline);
+
+      setCustomerFeedbackHistory(
+        Array.isArray(res.data?.customerFeedbackHistory)
+          ? res.data.customerFeedbackHistory
+          : null,
+      );
 
       if (latest) {
         setForm({
@@ -1955,6 +1973,20 @@ fetchReviewRemarks();
         </div>
       </div>
 
+
+{customerFeedbackHistory !== null &&
+  (
+    customerFeedbackHistory.length > 0 ||
+    (
+      latestMeeting.meetingType === 'SITE_VISIT' &&
+      [
+        'COMPLETED',
+        'CONVERTED_TO_PROJECT',
+      ].includes(latestMeeting.status)
+    )
+  ) && (
+    <FeedbackHistory history={customerFeedbackHistory} />
+  )}
 
 {canVerifyMeeting && (
   <div className="mb-6 rounded-xl border bg-white p-6">

@@ -1,3 +1,8 @@
+import {
+  MeetingSiteVisitFeedback,
+} from '../whatsapp/meeting-site-visit-feedback.entity';
+import { MeetingType } from './meeting.entity';
+import { MeetingSiteVisitFeedbackService } from '../whatsapp/meeting-site-visit-feedback.service';
 import { MeetingGeographyService } from '../meeting-accountability/meeting-geography.service';
 
 import {
@@ -268,6 +273,9 @@ private readonly solarMitraReferralRepository:
   private readonly projectService: ProjectService,
 
   private readonly whatsappService: WhatsappService,
+
+  private readonly meetingSiteVisitFeedbackService:
+    MeetingSiteVisitFeedbackService,
 
   private readonly staffPushNotificationService:
   StaffPushNotificationService,
@@ -1063,13 +1071,24 @@ const shouldTrackActivity =
     !!version.convertToProject
   );
 
+const shouldPrepareSiteVisitFeedback =
+  version.status === MeetingStatus.COMPLETED &&
+  version.meetingType === MeetingType.SITE_VISIT &&
+  baseMeeting.status !== MeetingStatus.COMPLETED &&
+  Number(version.assignedTo) === currentUserId &&
+  this.getRoles(user).includes('MEETING_MANAGER') &&
+  !!String(version.gpsPhotoUrl || '').trim();
+
+let siteVisitFeedbackId: number | null = null;
+
 let assignmentNotificationAttemptId:
   number | null = null;
 
 const savedVersion =
   (
     shouldTrackActivity ||
-    shouldSynchronizeAssignment
+    shouldSynchronizeAssignment ||
+    shouldPrepareSiteVisitFeedback
   )
     ? await this.meetingRepository.manager
         .transaction(async (tx) => {
@@ -1078,12 +1097,13 @@ const savedVersion =
               .lockActivityConfiguration(tx);
 
               if (
-  trackingEnabled &&
-
-  baseMeeting.meetingCategory ===
-    MeetingCategory.COMPANY_MEETING &&
-
-  !baseMeeting.solarStoreId
+  shouldPrepareSiteVisitFeedback ||
+  (
+    trackingEnabled &&
+    baseMeeting.meetingCategory ===
+      MeetingCategory.COMPANY_MEETING &&
+    !baseMeeting.solarStoreId
+  )
 ) {
   await this.meetingAssignmentService
   .lockMeetingForVersionUpdate(
@@ -1160,11 +1180,29 @@ const saved =
   }
 }
 
+          if (shouldPrepareSiteVisitFeedback) {
+            const feedback =
+              await this.meetingSiteVisitFeedbackService
+                .prepareCompletion(
+                  tx,
+                  saved,
+                  baseMeeting,
+                  user,
+                );
+
+            siteVisitFeedbackId = feedback?.id ?? null;
+          }
+
           return saved;
         })
     : await this.meetingRepository.save(
         version,
       );
+
+if (siteVisitFeedbackId !== null) {
+  await this.meetingSiteVisitFeedbackService
+    .dispatchPendingFeedback(siteVisitFeedbackId);
+}
 
 const activityType =
   this.getMeetingActivityType(
@@ -1595,10 +1633,21 @@ solarMiterPhone: this.isSolarFranchise(user)
         }
       }
 
+      const siteVisitFeedback =
+        await this.meetingSiteVisitFeedbackService
+          .prepareCompletion(
+            tx,
+            meeting,
+            null,
+            user,
+          );
+
       return {
         meeting,
         assignmentHandled,
         assignmentAttemptId,
+        siteVisitFeedbackId:
+          siteVisitFeedback?.id ?? null,
       };
     },
   );
@@ -1606,6 +1655,14 @@ solarMiterPhone: this.isSolarFranchise(user)
 // Database transaction has committed successfully.
 
 const meeting = creationResult.meeting;
+
+if (creationResult.siteVisitFeedbackId !== null) {
+  await this.meetingSiteVisitFeedbackService
+    .dispatchPendingFeedback(
+      creationResult.siteVisitFeedbackId,
+    );
+}
+
 
 if (creationResult.assignmentAttemptId !== null) {
 
@@ -1668,6 +1725,108 @@ if (
 }
 
 return meeting;
+  }
+
+  private canViewSiteVisitFeedback(user: any): boolean {
+    return (
+      this.isOwner(user) ||
+      (
+        !this.isSolarStore(user) &&
+        !this.isSolarFranchise(user) &&
+        (
+          this.isBroadMeetingAccessRole(user) ||
+          this.isMeetingManager(user)
+        )
+      )
+    );
+  }
+
+  private siteVisitFeedbackManagerScope(user: any): number | null {
+    if (this.isBroadMeetingAccessRole(user)) {
+      return null;
+    }
+
+    return this.getCurrentUserId(user);
+  }
+
+  private serializeSiteVisitFeedback(
+    feedback: MeetingSiteVisitFeedback,
+  ) {
+    let status: string = feedback.feedbackStatus;
+
+    if (status === 'PENDING') {
+      if (feedback.requestStatus === 'SENT') {
+        status = 'AWAITING_RESPONSE';
+      } else if (
+        ['FAILED', 'SKIPPED'].includes(feedback.requestStatus)
+      ) {
+        status = 'NOT_SENT';
+      } else {
+        status = 'REQUEST_PENDING';
+      }
+    }
+
+    return {
+      id: feedback.id,
+      meetingId: feedback.meetingId,
+      meetingGroupId: feedback.meetingGroupId,
+      meetingManagerId: feedback.meetingManagerId,
+      meetingManagerName: feedback.meetingManagerName,
+      recipientName: feedback.recipientName,
+      completedAt: feedback.completedAt,
+      scheduledAt: feedback.scheduledAt,
+      status,
+      feedbackStatus: feedback.feedbackStatus,
+      requestStatus: feedback.requestStatus,
+      feedbackReason: feedback.feedbackReason,
+      requestedAt: feedback.requestedAt,
+      respondedAt: feedback.respondedAt,
+      reasonRequestedAt: feedback.reasonRequestedAt,
+      reasonReceivedAt: feedback.reasonReceivedAt,
+      errorMessage: feedback.errorMessage,
+      reasonErrorMessage: feedback.reasonErrorMessage,
+    };
+  }
+
+  private async loadSiteVisitFeedback(
+    groupIds: number[],
+    user: any,
+    latestOnly = true,
+  ) {
+    if (
+      !this.canViewSiteVisitFeedback(user) ||
+      !groupIds.length
+    ) {
+      return [];
+    }
+
+    const qb = this.meetingRepository.manager
+      .getRepository(MeetingSiteVisitFeedback)
+      .createQueryBuilder('feedback')
+      .where(
+        'feedback."meetingGroupId" IN (:...groupIds)',
+        { groupIds },
+      );
+
+    const managerId =
+      this.siteVisitFeedbackManagerScope(user);
+
+    if (managerId !== null) {
+      qb.andWhere(
+        'feedback."meetingManagerId" = :feedbackManagerId',
+        { feedbackManagerId: managerId },
+      );
+    }
+
+    if (latestOnly) {
+      qb.distinctOn(['feedback.meetingGroupId']);
+    }
+
+    return qb
+      .orderBy('feedback.meetingGroupId', 'ASC')
+      .addOrderBy('feedback.completedAt', 'DESC')
+      .addOrderBy('feedback.id', 'DESC')
+      .getMany();
   }
 
   private buildMeetingListQuery(
@@ -1834,6 +1993,101 @@ return meeting;
     });
   }
 
+
+  // Customer site visit feedback filters.
+  const customerFeedbackFilter = String(
+    query?.customerFeedbackStatus || 'ALL',
+  ).trim().toUpperCase();
+
+  if (customerFeedbackFilter !== 'ALL') {
+    if (!this.canViewSiteVisitFeedback(user)) {
+      throw new ForbiddenException(
+        'You cannot access customer site visit feedback',
+      );
+    }
+
+    const allowedFilters = [
+      'SATISFIED',
+      'NOT_SATISFIED',
+      'NOT_SATISFIED_REASON_PENDING',
+      'AWAITING_RESPONSE',
+      'NOT_SENT',
+      'REQUEST_PENDING',
+      'NO_FEEDBACK',
+    ];
+
+    if (!allowedFilters.includes(customerFeedbackFilter)) {
+      throw new BadRequestException(
+        'Invalid customer feedback filter',
+      );
+    }
+
+    const managerId =
+      this.siteVisitFeedbackManagerScope(user);
+
+    const managerScope = managerId !== null
+      ? 'AND f."meetingManagerId" = :feedbackManagerId'
+      : '';
+
+    if (managerId !== null) {
+      qb.setParameter('feedbackManagerId', managerId);
+    }
+
+    const latestFeedbackStatusSql = `
+      (
+        SELECT CASE
+          WHEN f."feedbackStatus" <> 'PENDING'
+            THEN f."feedbackStatus"
+          WHEN f."requestStatus" = 'SENT'
+            THEN 'AWAITING_RESPONSE'
+          WHEN f."requestStatus" IN ('FAILED', 'SKIPPED')
+            THEN 'NOT_SENT'
+          ELSE 'REQUEST_PENDING'
+        END
+        FROM "meeting_site_visit_feedback" f
+        WHERE f."meetingGroupId" = COALESCE(
+          "meeting"."meetingGroupId",
+          "meeting"."id"
+        )
+        ${managerScope}
+        ORDER BY f."completedAt" DESC, f.id DESC
+        LIMIT 1
+      )
+    `;
+
+    if (customerFeedbackFilter === 'NO_FEEDBACK') {
+      qb.andWhere(
+        `${latestFeedbackStatusSql} IS NULL`,
+      );
+
+      qb.andWhere(`
+        EXISTS (
+          SELECT 1 FROM "meetings" visited
+          WHERE COALESCE(
+            visited."meetingGroupId", visited.id
+          ) = COALESCE(
+            "meeting"."meetingGroupId", "meeting"."id"
+          )
+          AND visited."meetingType" = 'SITE_VISIT'
+          AND visited.status IN (
+            'COMPLETED', 'CONVERTED_TO_PROJECT'
+          )
+        )
+      `);
+    } else if (customerFeedbackFilter === 'NOT_SATISFIED') {
+      qb.andWhere(`
+        ${latestFeedbackStatusSql} IN (
+          'NOT_SATISFIED',
+          'NOT_SATISFIED_REASON_PENDING'
+        )
+      `);
+    } else {
+      qb.andWhere(
+        `${latestFeedbackStatusSql} = :customerFeedbackFilter`,
+        { customerFeedbackFilter },
+      );
+    }
+  }
 
   // Meeting Verification filters
   const verificationFilter = String(
@@ -2410,6 +2664,19 @@ if (canViewVerification && groupIds.length > 0) {
   }
 }
 
+const canViewCustomerFeedback =
+  this.canViewSiteVisitFeedback(user);
+
+const customerFeedbackRows =
+  await this.loadSiteVisitFeedback(groupIds, user);
+
+const customerFeedbackMap = new Map(
+  customerFeedbackRows.map((feedback) => [
+    feedback.meetingGroupId,
+    this.serializeSiteVisitFeedback(feedback),
+  ]),
+);
+
 const dataWithPendingAge = data.map(
   (meeting) => {
     const groupId = Number(
@@ -2422,6 +2689,16 @@ const dataWithPendingAge = data.map(
 
     return {
       ...meeting,
+
+...(canViewCustomerFeedback
+        ? {
+            customerFeedback:
+              customerFeedbackMap.get(groupId) || null,
+            customerFeedbackStatus:
+              customerFeedbackMap.get(groupId)?.status ||
+              'NO_FEEDBACK',
+          }
+        : {}),
 
       ...(canViewVerification
         ? {
@@ -2573,7 +2850,30 @@ async exportCsv(
           })
         : null;
 
+    const canViewCustomerFeedback =
+      this.canViewSiteVisitFeedback(user);
+
+    const customerFeedbackHistory =
+      canViewCustomerFeedback
+        ? (
+            await this.loadSiteVisitFeedback(
+              [Number(groupId)],
+              user,
+              false,
+            )
+          ).map((feedback) =>
+            this.serializeSiteVisitFeedback(feedback),
+          )
+        : [];
+
     return {
+      ...(canViewCustomerFeedback
+        ? {
+            customerFeedback:
+              customerFeedbackHistory[0] || null,
+            customerFeedbackHistory,
+          }
+        : {}),
       latestMeeting: {
         ...latestMeeting,
 
