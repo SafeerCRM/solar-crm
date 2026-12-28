@@ -351,6 +351,19 @@ export class WhatsappService
     'Automatically send the generated Proforma Invoice PDF to the dealer on WhatsApp when a dealer order PI is successfully generated.',
 },
 {
+  automationKey: 'DEALER_ORDER_FEEDBACK',
+  name: 'Dealer Order Satisfaction Feedback',
+  triggerType: WhatsappAutomationTriggerType.EVENT,
+  recipientType: WhatsappRecipientType.DEALER,
+  templateName: 'dealer_order_feedback_hi',
+  templateLanguage: 'hi',
+  triggerOffsetMinutes: null,
+  repeatAfterMinutes: null,
+  maxRepeatCount: null,
+  description:
+    'Request dealer satisfaction feedback after the final invoice WhatsApp message is sent.',
+},
+{
   automationKey: 'DEALER_FINAL_INVOICE',
   name: 'Dealer - Final Invoice',
   triggerType: WhatsappAutomationTriggerType.EVENT,

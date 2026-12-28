@@ -1,3 +1,4 @@
+import { DealerOrderFeedbackService } from '../whatsapp/dealer-order-feedback.service';
 import { ProjectContractorWhatsappConfirmation } from '../whatsapp/project-contractor-whatsapp-confirmation.entity';
 import { StaffInspectionIncentive } from '../staff/staff-inspection-incentive.entity';
 import { StaffInspectionIncentivePolicy } from '../staff/staff-inspection-incentive-policy.entity';
@@ -3021,6 +3022,9 @@ private readonly projectStaffNotificationService: ProjectStaffNotificationServic
 private readonly calculatorService: CalculatorService,
 
 private readonly whatsappService: WhatsappService,
+
+private readonly dealerOrderFeedbackService:
+  DealerOrderFeedbackService,
 
 private readonly contractorAssignmentWhatsappService: ContractorAssignmentWhatsappService,
 
@@ -47418,6 +47422,17 @@ public async sendDealerInvoiceWhatsapp(
       });
 
     if (result.sent) {
+      if (invoiceKind === 'FINAL') {
+        await this.dealerOrderFeedbackService.requestFeedback({
+          orderId: dealerOrderId,
+          invoiceId,
+          dealerId: Number(resolvedDealer.id),
+          orderNumber,
+          recipientName: name,
+          recipientPhone: orderPhone,
+        });
+      }
+
       console.log(
         `[${automationKey}] Message submitted for order ${dealerOrderId}, invoice ${invoiceId}`,
       );
@@ -61631,10 +61646,73 @@ async getDealerOrders(query: any) {
     );
   }
 
+  const feedbackFilter = String(
+    query?.feedbackStatus || 'ALL',
+  ).trim().toUpperCase();
+
+  const allowedFeedbackFilters = [
+    'ALL',
+    'SATISFIED',
+    'NOT_SATISFIED',
+    'NOT_SATISFIED_REASON_PENDING',
+    'AWAITING_RESPONSE',
+    'REQUEST_PENDING',
+    'NOT_SENT',
+    'NO_FEEDBACK',
+  ];
+
+  if (!allowedFeedbackFilters.includes(feedbackFilter)) {
+    throw new BadRequestException('Invalid feedback status');
+  }
+
+  const feedbackStatusSql = `(
+    SELECT CASE
+      WHEN f."feedbackStatus" <> 'PENDING'
+        THEN f."feedbackStatus"
+      WHEN f."requestStatus" = 'SENT'
+        THEN 'AWAITING_RESPONSE'
+      WHEN f."requestStatus" IN ('FAILED', 'SKIPPED')
+        THEN 'NOT_SENT'
+      ELSE 'REQUEST_PENDING'
+    END
+    FROM dealer_order_feedback f
+    WHERE f."orderId" = "dealerOrder"."id"
+  )`;
+
+  if (feedbackFilter === 'NO_FEEDBACK') {
+    qb.andWhere(`${feedbackStatusSql} IS NULL`);
+  } else if (feedbackFilter === 'NOT_SATISFIED') {
+    qb.andWhere(
+      `${feedbackStatusSql} IN (:...feedbackStatuses)`,
+      {
+        feedbackStatuses: [
+          'NOT_SATISFIED',
+          'NOT_SATISFIED_REASON_PENDING',
+        ],
+      },
+    );
+  } else if (feedbackFilter !== 'ALL') {
+    qb.andWhere(
+      `${feedbackStatusSql} = :feedbackFilter`,
+      { feedbackFilter },
+    );
+  }
+
   const [data, total] = await qb.getManyAndCount();
 
+  const feedbackMap =
+    await this.dealerOrderFeedbackService.getFeedbackMap(
+      data.map(order => order.id),
+    );
+
+
   return {
-    data,
+    data: data.map(order => ({
+      ...order,
+      dealerFeedback: feedbackMap.get(order.id) || null,
+      dealerFeedbackStatus:
+        feedbackMap.get(order.id)?.status || 'NO_FEEDBACK',
+    })),
     total,
     page,
     limit,
@@ -61680,7 +61758,11 @@ async getDealerOrderById(id: number) {
     },
   });
 
+  const feedbackMap =
+    await this.dealerOrderFeedbackService.getFeedbackMap([id]);
+
   return {
+    dealerFeedback: feedbackMap.get(id) || null,
     order,
     items,
     payments,

@@ -368,7 +368,12 @@ const [orderMaterials, setOrderMaterials] =
   useState<CatalogItem[]>([]);
 
 const [orders, setOrders] =
-  useState<DealerOrder[]>([]);
+  useState<
+    (DealerOrder & {
+      dealerFeedback?: DealerOrderFeedbackView | null;
+      dealerFeedbackStatus?: string;
+    })[]
+  >([]);
 
   const [analytics, setAnalytics] = useState({
     totalOrders: 0,
@@ -544,6 +549,8 @@ const [
   const [catalogTotalPages, setCatalogTotalPages] = useState(1);
 
   const [orderSearch, setOrderSearch] = useState('');
+  const [dealerFeedbackFilter, setDealerFeedbackFilter] =
+    useState('ALL');
   const [statusFilter, setStatusFilter] = useState('');
   const [showHiddenOrders, setShowHiddenOrders] = useState(false);
   const [orderPage, setOrderPage] = useState(1);
@@ -978,13 +985,20 @@ const searchReferralStaff = async (
   setOrderMaterials(preparedMaterials);
 };
 
-  const fetchOrders = async () => {
+  const fetchOrders = async (overrides?: {
+    search?: string;
+    status?: string;
+    feedbackStatus?: string;
+    showHidden?: boolean;
+    page?: number;
+  }) => {
     const res = await axios.get(`${API_BASE_URL}/project/dealer-orders`, {
       params: {
-        search: orderSearch,
-        status: statusFilter,
-        showHidden: showHiddenOrders,
-        page: orderPage,
+        search: overrides?.search ?? orderSearch,
+        status: overrides?.status ?? statusFilter,
+        feedbackStatus: overrides?.feedbackStatus ?? dealerFeedbackFilter,
+        showHidden: overrides?.showHidden ?? showHiddenOrders,
+        page: overrides?.page ?? orderPage,
         limit: 20,
       },
       headers: headers(),
@@ -3538,6 +3552,12 @@ const updateDealerPaymentStatus = async (
   };
 
   const applyFilters = () => {
+    if (activeTab === 'orders') {
+      setOrderPage(1);
+      void fetchOrders({ page: 1 }).catch(console.error);
+      return;
+    }
+
     setDealerPage(1);
     setCatalogPage(1);
     setOrderPage(1);
@@ -3550,12 +3570,23 @@ const updateDealerPaymentStatus = async (
     setCatalogSearch('');
     setOrderSearch('');
     setStatusFilter('');
+    setDealerFeedbackFilter('ALL');
     setShowHiddenDealers(false);
     setShowHiddenOrders(false);
     setDealerPage(1);
     setCatalogPage(1);
     setOrderPage(1);
-    setTimeout(refreshAll, 100);
+    if (activeTab === 'orders') {
+      void fetchOrders({
+        search: '',
+        status: '',
+        feedbackStatus: 'ALL',
+        showHidden: false,
+        page: 1,
+      }).catch(console.error);
+    } else {
+      setTimeout(refreshAll, 100);
+    }
   };
 
   const sendDealerNotification = async () => {
@@ -4194,6 +4225,21 @@ const updateAdminDeliveryTimePart = (newTime: Dayjs | null) => {
                 <option value="DELIVERED">Delivered</option>
                 <option value="CANCELLED">Cancelled</option>
               </select>
+
+              <select
+                value={dealerFeedbackFilter}
+                onChange={(e) =>
+                  setDealerFeedbackFilter(e.target.value)
+                }
+                className="rounded-xl border p-3"
+              >
+                {dealerFeedbackOptions.map(option => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+
               <label className="flex items-center gap-2 rounded-xl border p-3 text-sm">
                 <input
                   type="checkbox"
@@ -5227,6 +5273,21 @@ const updateAdminDeliveryTimePart = (newTime: Dayjs | null) => {
   {order.orderNumber || `Order #${order.id}`} - {order.dealerName}
 </p>
                     <p className="text-sm text-gray-500">{order.status} | {order.paymentType} | {order.branchName || '-'}</p>
+
+                    <div className="my-2 flex flex-wrap items-center gap-2">
+                      <span className="text-xs text-gray-500">
+                        Dealer Feedback:
+                      </span>
+                      <DealerFeedbackBadge
+                        status={order.dealerFeedbackStatus}
+                      />
+                    </div>
+
+                    {order.dealerFeedback?.feedbackReason && (
+                      <p className="mb-2 break-words text-xs text-red-700">
+                        Reason: {order.dealerFeedback.feedbackReason}
+                      </p>
+                    )}
                     <p className="text-sm">Total {money(order.totalAmount)} | Paid {money(order.paidAmount)} | Pending {money(order.pendingAmount)}</p>
                     {order.expectedDeliveryAt && <p className="text-xs text-blue-700">Delivery: {new Date(order.expectedDeliveryAt).toLocaleString('en-IN')}</p>}
                   </button>
@@ -5251,6 +5312,10 @@ const updateAdminDeliveryTimePart = (newTime: Dayjs | null) => {
     {selectedOrder.order?.orderNumber} - {selectedOrder.order?.dealerName}
   </h2>
                   <p className="text-sm text-gray-500">Total {money(selectedOrder.order?.totalAmount)} | Pending {money(selectedOrder.order?.pendingAmount)}</p>
+
+                  <DealerFeedbackDetails
+                    feedback={selectedOrder.dealerFeedback}
+                  />
 
                   <div className="mt-3 rounded-xl bg-gray-50 p-3 text-sm">
   <p className="font-semibold text-gray-700">
@@ -8249,6 +8314,149 @@ function Pagination({
       </div>
 
       
+    </div>
+  );
+}
+
+
+type DealerOrderFeedbackView = {
+  id: number;
+  status: string;
+  feedbackStatus: string;
+  requestStatus: string;
+  feedbackReason?: string | null;
+  requestedAt?: string | null;
+  respondedAt?: string | null;
+  reasonRequestedAt?: string | null;
+  reasonReceivedAt?: string | null;
+  hasError?: boolean;
+};
+
+const dealerFeedbackOptions = [
+  { value: 'ALL', label: 'All Dealer Feedback' },
+  { value: 'SATISFIED', label: 'Satisfied (YES)' },
+  { value: 'NOT_SATISFIED', label: 'Not Satisfied (NO)' },
+  { value: 'NOT_SATISFIED_REASON_PENDING', label: 'Reason Pending' },
+  { value: 'AWAITING_RESPONSE', label: 'Awaiting Response' },
+  { value: 'REQUEST_PENDING', label: 'Request Pending' },
+  { value: 'NOT_SENT', label: 'Not Sent / Failed' },
+  { value: 'NO_FEEDBACK', label: 'No Feedback' },
+];
+
+function DealerFeedbackBadge({
+  status,
+}: {
+  status?: string | null;
+}) {
+  const value = status || 'NO_FEEDBACK';
+
+  const label =
+    dealerFeedbackOptions.find(item => item.value === value)?.label
+    || value;
+
+  const color =
+    value === 'SATISFIED'
+      ? 'bg-green-100 text-green-800'
+      : value === 'NOT_SATISFIED'
+        ? 'bg-red-100 text-red-800'
+        : value === 'NOT_SATISFIED_REASON_PENDING'
+          ? 'bg-orange-100 text-orange-800'
+          : value === 'AWAITING_RESPONSE'
+            ? 'bg-blue-100 text-blue-800'
+            : value === 'REQUEST_PENDING'
+              ? 'bg-amber-100 text-amber-800'
+              : value === 'NOT_SENT'
+                ? 'bg-red-50 text-red-700'
+                : 'bg-gray-100 text-gray-600';
+
+  return (
+    <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${color}`}>
+      {label}
+    </span>
+  );
+}
+
+function DealerFeedbackDetails({
+  feedback,
+}: {
+  feedback?: DealerOrderFeedbackView | null;
+}) {
+  const formatDate = (value?: string | null) => {
+    if (!value) return '-';
+
+    const date = new Date(value);
+
+    return Number.isNaN(date.getTime())
+      ? '-'
+      : date.toLocaleString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+        });
+  };
+
+  return (
+    <div className="mt-3 rounded-xl border border-gray-200 bg-white p-4 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="font-bold text-gray-800">
+          Dealer Satisfaction Feedback
+        </p>
+
+        <DealerFeedbackBadge status={feedback?.status} />
+      </div>
+
+      {!feedback ? (
+        <p className="mt-3 text-gray-500">
+          No dealer feedback recorded for this order.
+        </p>
+      ) : (
+        <>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <p className="text-xs text-gray-500">Request Status</p>
+              <p className="font-medium">{feedback.requestStatus}</p>
+            </div>
+
+            <div>
+              <p className="text-xs text-gray-500">Requested At</p>
+              <p>{formatDate(feedback.requestedAt)}</p>
+            </div>
+
+            <div>
+              <p className="text-xs text-gray-500">Dealer Responded At</p>
+              <p>{formatDate(feedback.respondedAt)}</p>
+            </div>
+
+            {feedback.reasonReceivedAt && (
+              <div>
+                <p className="text-xs text-gray-500">Reason Received At</p>
+                <p>{formatDate(feedback.reasonReceivedAt)}</p>
+              </div>
+            )}
+          </div>
+
+          {feedback.feedbackReason && (
+            <div className="mt-3 rounded-lg border border-red-100 bg-red-50 p-3">
+              <p className="font-semibold text-red-800">
+                Reason for Dissatisfaction
+              </p>
+              <p className="mt-1 whitespace-pre-wrap break-words text-gray-800">
+                {feedback.feedbackReason}
+              </p>
+            </div>
+          )}
+
+          {feedback.status === 'NOT_SATISFIED_REASON_PENDING' && (
+            <p className="mt-3 rounded-lg bg-orange-50 p-3 text-orange-800">
+              Dealer is not satisfied. Written reason is pending.
+            </p>
+          )}
+
+          {feedback.hasError && (
+            <p className="mt-3 rounded-lg bg-red-50 p-3 text-red-700">
+              WhatsApp feedback processing requires review.
+            </p>
+          )}
+        </>
+      )}
     </div>
   );
 }

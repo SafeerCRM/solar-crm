@@ -1,3 +1,4 @@
+import { DealerOrderFeedbackService } from './dealer-order-feedback.service';
 import { MeetingSiteVisitFeedbackResponseService } from './meeting-site-visit-feedback-response.service';
 import { ContractorReminderSettingsService } from './contractor-reminder-settings.service';
 import { ContractorAssignmentWhatsappResponseService } from './contractor-assignment-whatsapp-response.service';
@@ -34,6 +35,9 @@ import {
 @Controller('webhooks/whatsapp')
 export class WhatsappController {
   constructor(
+    private readonly dealerOrderFeedbackService:
+      DealerOrderFeedbackService,
+
     private readonly complaintFeedbackService: ComplaintResolutionFeedbackService,
 
     private readonly meetingSiteVisitFeedbackResponseService:
@@ -425,6 +429,16 @@ async getAutomationManagementAuditHistory(
               payload: message,
             },
           );
+
+        try {
+          await this.dealerOrderFeedbackService
+            .handleIncomingMessage(message);
+        } catch (error) {
+          console.error(
+            'Dealer order feedback webhook failed',
+            error,
+          );
+        }
 
         try {
           await this.meetingSiteVisitFeedbackResponseService
