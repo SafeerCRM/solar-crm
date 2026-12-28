@@ -13,6 +13,7 @@ export enum IciciMerchantAccount {
 }
 
 export enum IciciPaymentPurpose {
+  DEALER_MANPOWER = 'DEALER_MANPOWER',
   DEALER_INSURANCE = 'DEALER_INSURANCE',
   DEALER_ORDER = 'DEALER_ORDER',
   CUSTOMER_PAYMENT = 'CUSTOMER_PAYMENT',

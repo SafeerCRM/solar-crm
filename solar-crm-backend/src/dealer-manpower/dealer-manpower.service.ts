@@ -1,3 +1,16 @@
+import { DealerManpowerPaymentSettings } from './dealer-manpower-payment-settings.entity';
+import {
+  DealerManpowerCheckout,
+  DealerManpowerCheckoutStatus as CheckoutStatus,
+} from './dealer-manpower-checkout.entity';
+
+import {
+  IciciPaymentTransaction,
+  IciciPaymentPurpose,
+  IciciMerchantAccount,
+  IciciPaymentTransactionStatus,
+} from '../payment/icici-payment-transaction.entity';
+
 import {
   DealerManpowerHiringService,
 } from './dealer-manpower-service.entity';
@@ -211,36 +224,506 @@ export class DealerManpowerService {
     }));
   }
 
+  private checkoutVisible(item: DealerManpowerCheckout) {
+    return {
+      id: item.id,
+      clientRequestId: item.clientRequestId,
+      serviceId: item.serviceId,
+      serviceName: item.serviceNameSnapshot,
+      vacancies: item.vacancies,
+      hiringChargePerCandidate: Number(
+        item.hiringChargePerCandidate,
+      ),
+      totalHiringCharge: Number(item.totalHiringCharge),
+      requirementDetails: item.requirementPayload,
+      status: item.status,
+      createdRequirementId: item.createdRequirementId,
+      paidAmount: item.paidAmount == null
+        ? null
+        : Number(item.paidAmount),
+      paidAt: item.paidAt,
+      createdAt: item.createdAt,
+    };
+  }
+
   async createDealerRequirement(
     dealerId: number,
     body: any,
   ) {
-    const dealer = await this.getActiveDealer(dealerId);
+    return this.createDealerCheckout(dealerId, body);
+  }
 
-    const item = await this.createRequirement(
-      {
-        clientRequestId: body.clientRequestId,
-        serviceId: body.serviceId,
-        expectedHiringCharge: body.expectedHiringCharge,
-        vacancies: body.vacancies,
-        employmentType: body.employmentType,
-        workCity: body.workCity,
-        workAddress: body.workAddress,
-        experienceRequired: body.experienceRequired,
-        qualificationRequired: body.qualificationRequired,
-        jobDescription: body.jobDescription,
-        minimumSalary: body.minimumSalary,
-        maximumSalary: body.maximumSalary,
-        expectedJoiningDate: body.expectedJoiningDate,
-        dealerRemarks: body.dealerRemarks,
-      },
-      {
-        name: dealer.dealerName,
-      },
-      dealerId,
+  async createDealerCheckout(
+    dealerId: number,
+    body: any,
+  ) {
+    await this.getActiveDealer(dealerId);
+
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new BadRequestException('Invalid requirement details');
+    }
+
+    const requestId = body.clientRequestId;
+
+    if (
+      typeof requestId !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)
+    ) {
+      throw new BadRequestException(
+        'Valid client request reference is required',
+      );
+    }
+
+    const clientRequestId = requestId.toLowerCase();
+
+    const serviceId = this.positiveInteger(
+      body.serviceId,
+      'hiring service',
     );
 
-    return this.dealerVisibleRequirement(item);
+    const vacancies = this.positiveInteger(
+      body.vacancies ?? 1,
+      'vacancies',
+    );
+
+    if (vacancies > 10000) {
+      throw new BadRequestException(
+        'Vacancies exceed permitted limit',
+      );
+    }
+
+    const employmentType = String(
+      body.employmentType || 'FULL_TIME',
+    ).trim().toUpperCase();
+
+    if (
+      ![
+        'FULL_TIME',
+        'PART_TIME',
+        'CONTRACT',
+        'INTERN',
+      ].includes(employmentType)
+    ) {
+      throw new BadRequestException(
+        'Invalid employment type',
+      );
+    }
+
+    const minimumSalary = this.salary(body.minimumSalary);
+    const maximumSalary = this.salary(body.maximumSalary);
+
+    if (
+      minimumSalary !== null &&
+      maximumSalary !== null &&
+      minimumSalary > maximumSalary
+    ) {
+      throw new BadRequestException(
+        'Minimum salary cannot exceed maximum salary',
+      );
+    }
+
+    const workCity = this.limitedText(
+      body.workCity,
+      'Work city',
+    );
+
+    if (!workCity) {
+      throw new BadRequestException('Work city is required');
+    }
+
+    const requirementPayload = {
+      employmentType,
+      workCity,
+      workAddress: this.text(body.workAddress),
+      experienceRequired: this.text(body.experienceRequired),
+      qualificationRequired: this.text(body.qualificationRequired),
+      jobDescription: this.text(body.jobDescription),
+      minimumSalary,
+      maximumSalary,
+      expectedJoiningDate: this.date(body.expectedJoiningDate),
+      dealerRemarks: this.text(body.dealerRemarks),
+    };
+
+    const expectedCharge = body.expectedHiringCharge;
+
+    if (
+      expectedCharge == null ||
+      !['number', 'string'].includes(typeof expectedCharge) ||
+      String(expectedCharge).trim() === '' ||
+      !Number.isFinite(Number(expectedCharge)) ||
+      Number(expectedCharge) <= 0
+    ) {
+      throw new BadRequestException(
+        'Valid hiring charge confirmation is required',
+      );
+    }
+
+    const expectedPaise = Math.round(
+      Number(expectedCharge) * 100,
+    );
+
+    if (
+      !Number.isSafeInteger(expectedPaise) ||
+      Math.abs(Number(expectedCharge) * 100 - expectedPaise) > 0.001
+    ) {
+      throw new BadRequestException('Invalid hiring charge');
+    }
+
+    return this.dataSource.transaction(async manager => {
+      const repo = manager.getRepository(DealerManpowerCheckout);
+
+      await manager.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        [`dealer-manpower:${dealerId}:${clientRequestId}`],
+      );
+
+      const existing = await repo.findOne({
+        where: { dealerId, clientRequestId },
+      });
+
+      if (existing) {
+        const samePayload = Object.keys(
+          requirementPayload,
+        ).every(key =>
+          existing.requirementPayload[key] ===
+          requirementPayload[key],
+        );
+
+        if (
+          existing.serviceId !== serviceId ||
+          existing.vacancies !== vacancies ||
+          Math.round(
+            Number(existing.hiringChargePerCandidate) * 100,
+          ) !== expectedPaise ||
+          !samePayload
+        ) {
+          throw new BadRequestException(
+            'Request reference already used for another checkout',
+          );
+        }
+
+        return this.checkoutVisible(existing);
+      }
+
+      const legacyRequirement = await manager
+        .getRepository(DealerManpowerRequirement)
+        .findOne({
+          where: { dealerId, clientRequestId },
+        });
+
+      if (legacyRequirement) {
+        throw new BadRequestException(
+          'Request reference has already been used',
+        );
+      }
+
+      const service = await manager
+        .getRepository(DealerManpowerHiringService)
+        .findOne({
+          where: { id: serviceId, isActive: true },
+          lock: { mode: 'pessimistic_read' },
+        });
+
+      if (!service) {
+        throw new BadRequestException(
+          'Selected hiring service is unavailable',
+        );
+      }
+
+      const chargePaise = Math.round(
+        Number(service.hiringCharge) * 100,
+      );
+
+      if (chargePaise !== expectedPaise) {
+        throw new BadRequestException(
+          'Hiring charge has changed. Please review the latest price.',
+        );
+      }
+
+      const totalPaise = chargePaise * vacancies;
+
+      if (
+        !Number.isSafeInteger(chargePaise) ||
+        chargePaise <= 0 ||
+        !Number.isSafeInteger(totalPaise) ||
+        totalPaise > 999999999999
+      ) {
+        throw new BadRequestException(
+          'Invalid total hiring charge',
+        );
+      }
+
+      const item = await repo.save(
+        repo.create({
+          dealerId,
+          serviceId,
+          clientRequestId,
+          serviceNameSnapshot: service.name,
+          vacancies,
+          hiringChargePerCandidate: chargePaise / 100,
+          totalHiringCharge: totalPaise / 100,
+          requirementPayload,
+          status: CheckoutStatus.PENDING,
+        }),
+      );
+
+      return this.checkoutVisible(item);
+    });
+  }
+
+  async getDealerCheckout(
+    dealerId: number,
+    checkoutId: number,
+  ) {
+    await this.getActiveDealer(dealerId);
+
+    const item = await this.dataSource
+      .getRepository(DealerManpowerCheckout)
+      .findOne({
+        where: { id: checkoutId, dealerId },
+      });
+
+    if (!item) {
+      throw new NotFoundException('Hiring checkout not found');
+    }
+
+    return this.checkoutVisible(item);
+  }
+
+  async listDealerCheckouts(dealerId: number) {
+    await this.getActiveDealer(dealerId);
+
+    const items = await this.dataSource
+      .getRepository(DealerManpowerCheckout)
+      .find({
+        where: { dealerId },
+        order: { id: 'DESC' },
+        take: 100,
+      });
+
+    return items.map(item => this.checkoutVisible(item));
+  }
+
+  async getPaymentSettings() {
+    const settings = await this.dataSource
+      .getRepository(DealerManpowerPaymentSettings)
+      .findOneBy({ id: 1 });
+
+    return {
+      onlinePaymentEnabled: true,
+      allowOfflinePayments:
+        settings?.allowOfflinePayments === true,
+      advancePaymentRequired: true,
+      advancePaymentPercentage: 100,
+      merchantAccount: 'TRADING',
+      updatedAt: settings?.updatedAt || null,
+    };
+  }
+
+  async updatePaymentSettings(body: any, user: any) {
+    const roles = Array.isArray(user?.roles)
+      ? user.roles
+      : [user?.role];
+
+    if (!roles.includes('OWNER')) {
+      throw new BadRequestException(
+        'Only OWNER can change manpower payment settings',
+      );
+    }
+
+    if (typeof body?.allowOfflinePayments !== 'boolean') {
+      throw new BadRequestException(
+        'Valid offline payment setting is required',
+      );
+    }
+
+    const userId = Number(user?.id || user?.sub);
+
+    if (!Number.isSafeInteger(userId) || userId <= 0) {
+      throw new BadRequestException(
+        'Valid authorised user is required',
+      );
+    }
+
+    await this.dataSource.transaction(async manager => {
+      const repo = manager.getRepository(
+        DealerManpowerPaymentSettings,
+      );
+
+      const settings = await repo.findOne({
+        where: { id: 1 },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!settings) {
+        throw new BadRequestException(
+          'Manpower payment settings are not configured',
+        );
+      }
+
+      settings.allowOfflinePayments =
+        body.allowOfflinePayments;
+
+      settings.updatedBy = userId;
+
+      await repo.save(settings);
+    });
+
+    return this.getPaymentSettings();
+  }
+
+  async finalizePaidDealerCheckout(transactionId: number) {
+    return this.dataSource.transaction(async manager => {
+      const transaction = await manager
+        .getRepository(IciciPaymentTransaction)
+        .findOne({
+          where: { id: transactionId },
+        });
+
+      if (
+        !transaction ||
+        transaction.status !== IciciPaymentTransactionStatus.SUCCESS ||
+        transaction.purpose !== IciciPaymentPurpose.DEALER_MANPOWER ||
+        transaction.merchantAccount !== IciciMerchantAccount.TRADING ||
+        transaction.gatewayMetadata?.businessSettlementType !==
+          'DEALER_MANPOWER' ||
+        transaction.currencyCode !== '356' ||
+        !transaction.dealerId ||
+        !transaction.merchantTxnNo
+      ) {
+        throw new BadRequestException(
+          'Verified manpower payment is required',
+        );
+      }
+
+      const checkoutRepo = manager.getRepository(
+        DealerManpowerCheckout,
+      );
+
+      const checkout = await checkoutRepo.findOne({
+        where: {
+          id: transaction.referenceId,
+          dealerId: transaction.dealerId,
+        },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!checkout) {
+        throw new NotFoundException(
+          'Manpower checkout not found for payment',
+        );
+      }
+
+      const amount = Number(transaction.amount);
+      const payable = Number(checkout.totalHiringCharge);
+
+      if (
+        !Number.isFinite(amount) ||
+        !Number.isFinite(payable) ||
+        amount <= 0 ||
+        Math.round(amount * 100) !== Math.round(payable * 100)
+      ) {
+        throw new BadRequestException(
+          'Manpower payment amount mismatch',
+        );
+      }
+
+      if (checkout.status === CheckoutStatus.COMPLETED) {
+        if (
+          checkout.createdRequirementId &&
+          checkout.merchantTxnNo === transaction.merchantTxnNo
+        ) {
+          return {
+            requirementId: checkout.createdRequirementId,
+            alreadyCompleted: true,
+          };
+        }
+
+        throw new BadRequestException(
+          'Checkout already completed by another payment',
+        );
+      }
+
+      const dealer = await manager
+        .getRepository(Dealer)
+        .findOne({
+          where: { id: checkout.dealerId },
+        });
+
+      if (!dealer) {
+        throw new NotFoundException('Payment dealer not found');
+      }
+
+      const repo = manager.getRepository(
+        DealerManpowerRequirement,
+      );
+
+      const history = manager.getRepository(
+        DealerManpowerRequirementHistory,
+      );
+
+      const details = checkout.requirementPayload;
+
+      const item = await repo.save(
+        repo.create({
+          dealerId: checkout.dealerId,
+          clientRequestId: checkout.clientRequestId,
+          serviceId: checkout.serviceId,
+          serviceNameSnapshot: checkout.serviceNameSnapshot,
+          designation: checkout.serviceNameSnapshot,
+          vacancies: checkout.vacancies,
+          hiringChargePerCandidate: Number(
+            checkout.hiringChargePerCandidate,
+          ),
+          totalHiringCharge: payable,
+          employmentModel: DealerManpowerModel.RECRUITMENT,
+          employmentType: details.employmentType,
+          workCity: details.workCity,
+          workAddress: details.workAddress,
+          experienceRequired: details.experienceRequired,
+          qualificationRequired: details.qualificationRequired,
+          jobDescription: details.jobDescription,
+          minimumSalary: details.minimumSalary,
+          maximumSalary: details.maximumSalary,
+          expectedJoiningDate: details.expectedJoiningDate,
+          dealerRemarks: details.dealerRemarks,
+          internalRemarks: null,
+          status: Status.PENDING,
+          source: DealerManpowerRequirementSource.DEALER_PORTAL,
+          createdBy: null,
+          createdByName: dealer.dealerName,
+          isHidden: false,
+        }),
+      );
+
+      await history.save(
+        history.create({
+          requirementId: item.id,
+          previousStatus: null,
+          newStatus: Status.PENDING,
+          actorType: 'SYSTEM',
+          actorId: null,
+          actorName: 'ICICI Payment',
+          remarks: 'Requirement created after verified advance payment',
+        }),
+      );
+
+      checkout.status = CheckoutStatus.COMPLETED;
+      checkout.createdRequirementId = item.id;
+      checkout.merchantTxnNo = transaction.merchantTxnNo;
+      checkout.paymentMode = 'ONLINE';
+      checkout.paymentReference = transaction.merchantTxnNo;
+      checkout.paidAmount = amount;
+      checkout.paidAt = transaction.paidAt || new Date();
+      checkout.completedAt = new Date();
+
+      await checkoutRepo.save(checkout);
+
+      return {
+        requirementId: item.id,
+        alreadyCompleted: false,
+      };
+    });
   }
 
   async listDealerRequirements(
@@ -328,38 +811,108 @@ export class DealerManpowerService {
     user: any,
     portalDealerId?: number,
   ) {
-    const isDealerPortal = portalDealerId !== undefined;
-
-    let clientRequestId: string | null = null;
-
-    if (isDealerPortal) {
-      const value = body.clientRequestId;
-
-      if (
-        typeof value !== 'string' ||
-        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
-      ) {
-        throw new BadRequestException(
-          'Valid client request reference is required',
-        );
-      }
-
-      clientRequestId = value.toLowerCase();
+    if (portalDealerId !== undefined) {
+      throw new BadRequestException(
+        'Complete online advance payment to raise a hiring request',
+      );
     }
-    const dealerId = this.positiveInteger(
-      isDealerPortal ? portalDealerId : body.dealerId,
-      'dealer',
+
+    if (
+      !Array.isArray(user?.roles) ||
+      !user.roles.includes('OWNER')
+    ) {
+      throw new BadRequestException(
+        'Only OWNER can record offline manpower payments',
+      );
+    }
+
+    const actorId = this.positiveInteger(
+      user?.id || user?.sub,
+      'user',
     );
 
-    await this.getActiveDealer(dealerId);
+    const dealerId = this.positiveInteger(
+      body.dealerId,
+      'dealer',
+    );
 
     const serviceId = this.positiveInteger(
       body.serviceId,
       'hiring service',
     );
 
-    const employmentModel =
-      DealerManpowerModel.RECRUITMENT;
+    const clientRequestId = String(
+      body.clientRequestId || '',
+    ).trim().toLowerCase();
+
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+        clientRequestId,
+      )
+    ) {
+      throw new BadRequestException(
+        'Valid request reference is required',
+      );
+    }
+
+    const paymentMode = String(
+      body.paymentMode || '',
+    ).trim().toUpperCase();
+
+    if (
+      ![
+        'CASH',
+        'UPI',
+        'BANK_TRANSFER',
+        'CHEQUE',
+      ].includes(paymentMode)
+    ) {
+      throw new BadRequestException(
+        'Select a valid offline payment mode',
+      );
+    }
+
+    const paymentReference = this.text(
+      body.paymentReference,
+    );
+
+    if (
+      !paymentReference ||
+      paymentReference.length > 200
+    ) {
+      throw new BadRequestException(
+        'Valid payment or receipt reference is required',
+      );
+    }
+
+    const paidAmountText = String(
+      body.paidAmount ?? '',
+    ).trim();
+
+    if (
+      !/^\d{1,10}(\.\d{1,2})?$/.test(
+        paidAmountText,
+      )
+    ) {
+      throw new BadRequestException(
+        'Valid advance payment amount is required',
+      );
+    }
+
+    const paidPaise = Math.round(
+      Number(paidAmountText) * 100,
+    );
+
+    const vacancies = this.positiveInteger(
+      body.vacancies ?? 1,
+      'vacancies',
+    );
+
+    if (vacancies > 10000) {
+      throw new BadRequestException(
+        'Vacancies exceed permitted limit',
+      );
+    }
 
     const employmentType = String(
       body.employmentType || 'FULL_TIME',
@@ -375,17 +928,6 @@ export class DealerManpowerService {
     ) {
       throw new BadRequestException(
         'Invalid employment type',
-      );
-    }
-
-    const vacancies = this.positiveInteger(
-      body.vacancies ?? 1,
-      'vacancies',
-    );
-
-    if (vacancies > 10000) {
-      throw new BadRequestException(
-        'Vacancies exceed permitted limit',
       );
     }
 
@@ -407,175 +949,287 @@ export class DealerManpowerService {
       );
     }
 
-    return this.dataSource.transaction(async (manager) => {
-      const repo = manager.getRepository(
-        DealerManpowerRequirement,
+    const details = {
+      department: this.limitedText(
+        body.department,
+        'Department',
+      ),
+      employmentType,
+      workCity: this.limitedText(
+        body.workCity,
+        'Work city',
+      ),
+      workAddress: this.text(body.workAddress),
+      experienceRequired: this.text(
+        body.experienceRequired,
+      ),
+      qualificationRequired: this.text(
+        body.qualificationRequired,
+      ),
+      jobDescription: this.text(
+        body.jobDescription,
+      ),
+      minimumSalary,
+      maximumSalary,
+      expectedJoiningDate: this.date(
+        body.expectedJoiningDate,
+      ),
+      dealerRemarks: this.text(
+        body.dealerRemarks,
+      ),
+    };
+
+    if (!details.workCity) {
+      throw new BadRequestException(
+        'Work city is required',
       );
+    }
 
-      const history = manager.getRepository(
-        DealerManpowerRequirementHistory,
-      );
+    try {
+      return await this.dataSource.transaction(
+        async manager => {
+          const settings = await manager
+            .getRepository(
+              DealerManpowerPaymentSettings,
+            )
+            .findOne({
+              where: { id: 1 },
+              lock: { mode: 'pessimistic_read' },
+            });
 
-      if (clientRequestId) {
-        await manager.query(
-          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
-          [
-            `dealer-manpower:${dealerId}:${clientRequestId}`,
-          ],
-        );
-
-        const existing = await repo.findOne({
-          where: {
-            dealerId,
-            clientRequestId,
-          },
-        });
-
-        if (existing) {
-          if (existing.isHidden) {
+          if (!settings?.allowOfflinePayments) {
             throw new BadRequestException(
-              'This request reference is no longer available',
+              'Only online advance payment through ICICI is allowed',
             );
           }
+
+          const dealer = await manager
+            .getRepository(Dealer)
+            .findOne({
+              where: {
+                id: dealerId,
+                isHidden: false,
+              },
+              lock: { mode: 'pessimistic_read' },
+            });
 
           if (
-            existing.serviceId !== serviceId ||
-            existing.vacancies !== vacancies ||
-            Math.abs(
-              Number(existing.hiringChargePerCandidate) -
-              Number(body.expectedHiringCharge)
-            ) > 0.00001 ||
-            !Number.isFinite(Number(body.expectedHiringCharge))
+            !dealer ||
+            String(dealer.status) !== 'ACTIVE'
           ) {
-            throw new BadRequestException(
-              'Request reference already used for another hiring request',
+            throw new NotFoundException(
+              'Active dealer not found',
             );
           }
 
-          return existing;
-        }
-      }
+          const repo = manager.getRepository(
+            DealerManpowerRequirement,
+          );
 
-      const hiringService = await manager
-        .getRepository(DealerManpowerHiringService)
-        .findOne({
-          where: {
-            id: serviceId,
-            isActive: true,
-          },
-          lock: { mode: 'pessimistic_read' },
-        });
+          const checkoutRepo = manager.getRepository(
+            DealerManpowerCheckout,
+          );
 
-      if (!hiringService) {
-        throw new BadRequestException(
-          'Selected hiring service is unavailable',
-        );
-      }
+          const history = manager.getRepository(
+            DealerManpowerRequirementHistory,
+          );
 
-      const chargePaise = Math.round(
-        Number(hiringService.hiringCharge) * 100,
+          await manager.query(
+            'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+            [
+              `dealer-manpower:${dealerId}:${clientRequestId}`,
+            ],
+          );
+
+          const existingCheckout =
+            await checkoutRepo.findOne({
+              where: {
+                dealerId,
+                clientRequestId,
+              },
+            });
+
+          const existingRequirement =
+            await repo.findOne({
+              where: {
+                dealerId,
+                clientRequestId,
+              },
+            });
+
+          if (
+            existingCheckout ||
+            existingRequirement
+          ) {
+            throw new BadRequestException(
+              'Request reference already used. Refresh existing requests before retrying.',
+            );
+          }
+
+          const hiringService = await manager
+            .getRepository(
+              DealerManpowerHiringService,
+            )
+            .findOne({
+              where: {
+                id: serviceId,
+                isActive: true,
+              },
+              lock: { mode: 'pessimistic_read' },
+            });
+
+          if (!hiringService) {
+            throw new BadRequestException(
+              'Selected hiring service is unavailable',
+            );
+          }
+
+          const chargePaise = Math.round(
+            Number(hiringService.hiringCharge) * 100,
+          );
+
+          const expectedCharge =
+            body.expectedHiringCharge;
+
+          if (
+            expectedCharge === null ||
+            expectedCharge === undefined ||
+            String(expectedCharge).trim() === '' ||
+            !Number.isFinite(Number(expectedCharge)) ||
+            Math.abs(
+              Number(expectedCharge) * 100 -
+              chargePaise
+            ) > 0.001
+          ) {
+            throw new BadRequestException(
+              'Hiring charge has changed. Review the latest price.',
+            );
+          }
+
+          const totalPaise =
+            chargePaise * vacancies;
+
+          if (
+            !Number.isSafeInteger(chargePaise) ||
+            chargePaise <= 0 ||
+            !Number.isSafeInteger(totalPaise) ||
+            totalPaise > 999999999999
+          ) {
+            throw new BadRequestException(
+              'Invalid total hiring charge',
+            );
+          }
+
+          if (paidPaise !== totalPaise) {
+            throw new BadRequestException(
+              'Full advance payment is required',
+            );
+          }
+
+          const hiringChargePerCandidate =
+            chargePaise / 100;
+
+          const totalHiringCharge =
+            totalPaise / 100;
+
+          const now = new Date();
+
+          const item = await repo.save(
+            repo.create({
+              ...details,
+              dealerId,
+              clientRequestId,
+              serviceId,
+              serviceNameSnapshot: hiringService.name,
+              designation: hiringService.name,
+              vacancies,
+              hiringChargePerCandidate,
+              totalHiringCharge,
+              employmentModel:
+                DealerManpowerModel.RECRUITMENT,
+              internalRemarks: this.text(
+                body.internalRemarks,
+              ),
+              status: Status.PENDING,
+              source:
+                DealerManpowerRequirementSource.CRM,
+              createdBy: actorId,
+              createdByName: user?.name || null,
+              isHidden: false,
+            }),
+          );
+
+          await checkoutRepo.save(
+            checkoutRepo.create({
+              dealerId,
+              serviceId,
+              clientRequestId,
+              serviceNameSnapshot: hiringService.name,
+              vacancies,
+              hiringChargePerCandidate,
+              totalHiringCharge,
+              requirementPayload: details,
+              status: CheckoutStatus.COMPLETED,
+              createdRequirementId: item.id,
+              merchantTxnNo: null,
+              paymentMode,
+              paymentReference,
+              paidAmount: paidPaise / 100,
+              paidAt: now,
+              completedAt: now,
+              paymentRecordedBy: actorId,
+              paymentRecordedByName:
+                user?.name || null,
+              paymentRemarks: this.text(
+                body.paymentRemarks,
+              ),
+            }),
+          );
+
+          await history.save(
+            history.create({
+              requirementId: item.id,
+              previousStatus: null,
+              newStatus: Status.PENDING,
+              actorType: 'CRM',
+              actorId,
+              actorName: user?.name || null,
+              remarks:
+                'Requirement created after OWNER-confirmed offline advance payment',
+            }),
+          );
+
+          return item;
+        },
       );
-
-      const expectedCharge =
-        body.expectedHiringCharge;
-
+    } catch (error: any) {
       if (
-        expectedCharge === undefined ||
-        expectedCharge === null ||
-        !['number', 'string'].includes(typeof expectedCharge) ||
-        String(expectedCharge).trim() === '' ||
-        !Number.isFinite(Number(expectedCharge)) ||
-        Math.abs(
-          Number(expectedCharge) * 100 -
-          chargePaise
-        ) > 0.001
+        error?.code === '23505' ||
+        error?.driverError?.code === '23505'
       ) {
         throw new BadRequestException(
-          'Hiring charge has changed or was not confirmed. Please reopen the request form and review the latest price.',
+          'Payment reference or request reference has already been recorded',
         );
       }
 
-      const totalPaise = chargePaise * vacancies;
+      throw error;
+    }
+  }
 
-      if (
-        !Number.isSafeInteger(chargePaise) ||
-        chargePaise < 0 ||
-        !Number.isSafeInteger(totalPaise) ||
-        totalPaise > 99999999999999
-      ) {
-        throw new BadRequestException(
-          'Invalid total hiring charge',
-        );
-      }
-
-      const hiringChargePerCandidate =
-        chargePaise / 100;
-
-      const totalHiringCharge =
-        totalPaise / 100;
-
-      const item = await repo.save(
-        repo.create({
-          dealerId,
-          clientRequestId,
-          serviceId: hiringService.id,
-          serviceNameSnapshot: hiringService.name,
-          designation: hiringService.name,
-          hiringChargePerCandidate,
-          totalHiringCharge,
-          department: this.limitedText(
-            body.department,
-            'Department',
-          ),
-          vacancies,
-          employmentModel:
-            employmentModel as DealerManpowerModel,
-          employmentType,
-          workCity: this.limitedText(
-            body.workCity,
-            'Work city',
-          ),
-          workAddress: this.text(body.workAddress),
-          experienceRequired: this.text(
-            body.experienceRequired,
-          ),
-          qualificationRequired: this.text(
-            body.qualificationRequired,
-          ),
-          jobDescription: this.text(body.jobDescription),
-          minimumSalary,
-          maximumSalary,
-          expectedJoiningDate: this.date(
-            body.expectedJoiningDate,
-          ),
-          dealerRemarks: this.text(body.dealerRemarks),
-          internalRemarks: isDealerPortal
-            ? null
-            : this.text(body.internalRemarks),
-          status: Status.PENDING,
-          source: isDealerPortal
-            ? DealerManpowerRequirementSource.DEALER_PORTAL
-            : DealerManpowerRequirementSource.CRM,
-          createdBy: isDealerPortal ? null : user?.id || null,
-          createdByName: user?.name || null,
-          isHidden: false,
-        }),
-      );
-
-      await history.save(
-        history.create({
-          requirementId: item.id,
-          previousStatus: null,
-          newStatus: Status.PENDING,
-          actorType: isDealerPortal ? 'DEALER_PORTAL' : 'CRM',
-          actorId: isDealerPortal ? dealerId : user?.id || null,
-          actorName: user?.name || null,
-          remarks: 'Requirement created',
-        }),
-      );
-
-      return item;
-    });
+  private crmPaymentDetails(
+    payment: DealerManpowerCheckout,
+  ) {
+    return {
+      checkoutId: payment.id,
+      status: payment.status,
+      paidAmount: Number(payment.paidAmount),
+      paymentMode: payment.paymentMode,
+      paymentReference: payment.paymentReference,
+      paidAt: payment.paidAt,
+      paymentRecordedByName:
+        payment.paymentRecordedByName,
+      paymentRemarks: payment.paymentRemarks,
+    };
   }
 
   async listRequirements(query: any) {
@@ -702,6 +1356,29 @@ export class DealerManpowerService {
       hrManagers.map((hr) => [hr.id, hr]),
     );
 
+    const requirementIds = items.map(item => item.id);
+
+    const payments = requirementIds.length
+      ? await this.dataSource
+          .getRepository(DealerManpowerCheckout)
+          .createQueryBuilder('checkout')
+          .where(
+            'checkout.createdRequirementId IN (:...requirementIds)',
+            { requirementIds },
+          )
+          .andWhere('checkout.status = :status', {
+            status: CheckoutStatus.COMPLETED,
+          })
+          .getMany()
+      : [];
+
+    const paymentMap = new Map(
+      payments.map(payment => [
+        payment.createdRequirementId,
+        this.crmPaymentDetails(payment),
+      ]),
+    );
+
     const dealerMap = new Map(
       dealers.map((dealer) => [dealer.id, dealer]),
     );
@@ -710,6 +1387,7 @@ export class DealerManpowerService {
       data: items.map((item) => ({
         ...item,
         dealer: dealerMap.get(item.dealerId) || null,
+        payment: paymentMap.get(item.id) || null,
         assignedHrManager:
           hrMap.get(item.assignedHrUserId ?? 0) || null,
 
@@ -765,8 +1443,20 @@ export class DealerManpowerService {
         order: { createdAt: 'DESC', id: 'DESC' },
       });
 
+    const payment = await this.dataSource
+      .getRepository(DealerManpowerCheckout)
+      .findOne({
+        where: {
+          createdRequirementId: item.id,
+          status: CheckoutStatus.COMPLETED,
+        },
+      });
+
     return {
       ...item,
+      payment: payment
+        ? this.crmPaymentDetails(payment)
+        : null,
       dealer,
       history,
       assignedHrManager,
@@ -799,7 +1489,12 @@ export class DealerManpowerService {
     }
 
     if (
-      [Status.REJECTED, Status.CANCELLED, Status.ON_HOLD]
+      [
+        Status.REJECTED,
+        Status.CANCELLED,
+        Status.ON_HOLD,
+        Status.FILLED,
+      ]
         .includes(nextStatus) &&
       !remarks
     ) {
@@ -816,12 +1511,17 @@ export class DealerManpowerService {
       ],
       [Status.APPROVED]: [
         Status.RECRUITING,
+        Status.FILLED,
         Status.ON_HOLD,
         Status.CANCELLED,
       ],
       [Status.RECRUITING]: [
+        Status.FILLED,
         Status.ON_HOLD,
         Status.CANCELLED,
+      ],
+      [Status.PARTIALLY_FILLED]: [
+        Status.FILLED,
       ],
       [Status.ON_HOLD]: [
         Status.RECRUITING,
@@ -860,6 +1560,31 @@ export class DealerManpowerService {
         throw new BadRequestException(
           `Cannot change ${item.status} to ${nextStatus}`,
         );
+      }
+
+      if (
+        nextStatus === Status.FILLED &&
+        item.serviceId != null
+      ) {
+        const payment = await manager
+          .getRepository(DealerManpowerCheckout)
+          .findOne({
+            where: {
+              createdRequirementId: item.id,
+              status: CheckoutStatus.COMPLETED,
+            },
+          });
+
+        if (
+          !payment ||
+          Number(payment.paidAmount) <= 0 ||
+          Math.round(Number(payment.paidAmount) * 100) !==
+            Math.round(Number(item.totalHiringCharge) * 100)
+        ) {
+          throw new BadRequestException(
+            'Verified advance payment is required before fulfilling this hiring service',
+          );
+        }
       }
 
       const previousStatus = item.status;

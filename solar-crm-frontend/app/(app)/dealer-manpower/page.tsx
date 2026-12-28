@@ -21,8 +21,9 @@ const STATUSES = [
 
 const TRANSITIONS: Record<string, string[]> = {
   PENDING: ['APPROVED', 'REJECTED', 'CANCELLED'],
-  APPROVED: ['RECRUITING', 'ON_HOLD', 'CANCELLED'],
-  RECRUITING: ['ON_HOLD', 'CANCELLED'],
+  APPROVED: ['RECRUITING', 'FILLED', 'ON_HOLD', 'CANCELLED'],
+  RECRUITING: ['FILLED', 'ON_HOLD', 'CANCELLED'],
+  PARTIALLY_FILLED: ['FILLED'],
   ON_HOLD: ['RECRUITING', 'CANCELLED'],
 };
 
@@ -91,7 +92,19 @@ type ManpowerChange = {
   createdAt: string;
 };
 
+type ManpowerPayment = {
+  checkoutId: number;
+  status: string;
+  paidAmount: number;
+  paymentMode?: string | null;
+  paymentReference?: string | null;
+  paidAt?: string | null;
+  paymentRecordedByName?: string | null;
+  paymentRemarks?: string | null;
+};
+
 type Requirement = {
+  payment?: ManpowerPayment | null;
   serviceId?: number | null;
   serviceNameSnapshot?: string | null;
   hiringChargePerCandidate?: number | string | null;
@@ -230,6 +243,36 @@ export default function DealerManpowerPage() {
 
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [roles, setRoles] = useState<string[]>([]);
+
+  const [paymentPolicy, setPaymentPolicy] = useState<{
+    allowOfflinePayments: boolean;
+  } | null>(null);
+
+  const [offlineRequestId, setOfflineRequestId] =
+    useState('');
+
+  const [offlinePayment, setOfflinePayment] = useState({
+    mode: 'BANK_TRANSFER',
+    reference: '',
+    amount: '',
+    remarks: '',
+    confirmed: false,
+  });
+
+  const canCreateOffline =
+    roles.includes('OWNER') &&
+    paymentPolicy?.allowOfflinePayments === true;
+
+  useEffect(() => {
+    axios.get(
+      `${API}/dealer-manpower/payment-settings`,
+      { headers: getAuthHeaders() },
+    ).then(res => {
+      setPaymentPolicy(res.data);
+    }).catch(() => {
+      setPaymentPolicy(null);
+    });
+  }, []);
 
   const [hiringServices, setHiringServices] =
     useState<HiringService[]>([]);
@@ -479,6 +522,23 @@ export default function DealerManpowerPage() {
   }
 
   function openForm() {
+    if (!canCreateOffline) {
+      setError(
+        'New requirements must be raised through Dealer App advance payment.',
+      );
+      return;
+    }
+
+    setOfflineRequestId(crypto.randomUUID());
+
+    setOfflinePayment({
+      mode: 'BANK_TRANSFER',
+      reference: '',
+      amount: '',
+      remarks: '',
+      confirmed: false,
+    });
+
     setServiceSearch('');
     void loadHiringServices();
     setEditingRequirement(null);
@@ -522,6 +582,33 @@ export default function DealerManpowerPage() {
     e.preventDefault();
 
     if (saving) return;
+
+    if (!editingRequirement) {
+      if (!canCreateOffline) {
+        setError('Offline manpower payments are not allowed');
+        return;
+      }
+
+      if (
+        !offlinePayment.reference.trim() ||
+        !offlinePayment.confirmed
+      ) {
+        setError(
+          'Provide the payment reference and confirm receipt of the advance payment.',
+        );
+        return;
+      }
+
+      if (
+        !Number.isFinite(Number(offlinePayment.amount)) ||
+        Number(offlinePayment.amount) <= 0 ||
+        Math.round(Number(offlinePayment.amount) * 100) !==
+          Math.round(hiringTotal * 100)
+      ) {
+        setError('Full advance payment is required');
+        return;
+      }
+    }
 
     if (!form.dealerId) {
       setError('Please select a dealer');
@@ -591,6 +678,11 @@ export default function DealerManpowerPage() {
           `${API}/dealer-manpower/requirements`,
           {
             ...payload,
+            clientRequestId: offlineRequestId,
+            paymentMode: offlinePayment.mode,
+            paymentReference: offlinePayment.reference.trim(),
+            paidAmount: offlinePayment.amount,
+            paymentRemarks: offlinePayment.remarks.trim(),
             expectedHiringCharge: Number(
               hiringServices.find(
                 item => String(item.id) === form.serviceId,
@@ -683,7 +775,7 @@ export default function DealerManpowerPage() {
     if (!detail || !nextStatus || saving) return;
 
     if (
-      ['REJECTED', 'CANCELLED', 'ON_HOLD'].includes(nextStatus) &&
+      ['REJECTED', 'CANCELLED', 'ON_HOLD', 'FILLED'].includes(nextStatus) &&
       !remarks.trim()
     ) {
       setError('Remarks are required for this status');
@@ -769,12 +861,22 @@ export default function DealerManpowerPage() {
                 </Link>
               )}
 
-            <button
-              onClick={openForm}
-              className="rounded-xl bg-white px-5 py-3 text-sm font-bold text-blue-900 shadow-sm hover:bg-blue-50"
-            >
-              + New Requirement
-            </button>
+            {canCreateOffline ? (
+              <button
+                onClick={openForm}
+                className="rounded-xl bg-white px-5 py-3 text-sm font-bold text-blue-900 shadow-sm hover:bg-blue-50"
+              >
+                + Record Paid Requirement
+              </button>
+            ) : (
+              <div className="rounded-xl border border-white/20 px-4 py-3 text-sm text-blue-100">
+                {paymentPolicy
+                  ? paymentPolicy.allowOfflinePayments
+                    ? 'Offline payment entry is restricted to OWNER'
+                    : 'New requests through Dealer App — ICICI advance payment'
+                  : 'Payment policy unavailable'}
+              </div>
+            )}
             </div>
           </div>
         </section>
@@ -970,6 +1072,34 @@ export default function DealerManpowerPage() {
                       <p className="text-slate-500">Work City</p>
                       <p className="font-semibold">{item.workCity || '—'}</p>
                     </div>
+                  </div>
+
+                  <div className={`mt-4 rounded-xl border p-3 ${
+                    item.payment
+                      ? 'border-emerald-200 bg-emerald-50'
+                      : 'border-slate-200 bg-slate-50'
+                  }`}>
+                    <p className="text-xs font-semibold text-slate-600">
+                      Advance Payment
+                    </p>
+
+                    <p className={`mt-1 font-bold ${
+                      item.payment
+                        ? 'text-emerald-700'
+                        : 'text-slate-600'
+                    }`}>
+                      {item.payment
+                        ? money(item.payment.paidAmount) + ' Received'
+                        : 'No payment record'}
+                    </p>
+
+                    {item.payment && (
+                      <p className="mt-1 text-xs text-slate-500">
+                        {item.payment.paymentMode === 'ONLINE'
+                          ? 'ICICI · Aditya Trading'
+                          : label(item.payment.paymentMode || '')}
+                      </p>
+                    )}
                   </div>
 
                   <div className="mt-4 rounded-xl border border-indigo-100 bg-indigo-50 p-3">
@@ -1425,6 +1555,92 @@ export default function DealerManpowerPage() {
                 </Field>
               ))}
 
+              {!editingRequirement && canCreateOffline && (
+                <section className="space-y-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
+                  <h3 className="font-bold text-emerald-900">
+                    Record Received Advance Payment
+                  </h3>
+
+                  <p className="text-sm text-emerald-800">
+                    Required advance: {hiringMoney(hiringTotal)}
+                  </p>
+
+                  <Field title="Payment Mode">
+                    <select
+                      className={inputClass}
+                      value={offlinePayment.mode}
+                      onChange={e => setOfflinePayment(previous => ({
+                        ...previous,
+                        mode: e.target.value,
+                        confirmed: false,
+                      }))}
+                    >
+                      <option value="BANK_TRANSFER">Bank Transfer</option>
+                      <option value="UPI">UPI</option>
+                      <option value="CASH">Cash</option>
+                      <option value="CHEQUE">Cleared Cheque</option>
+                    </select>
+                  </Field>
+
+                  <Field title="Payment / Receipt Reference *">
+                    <input
+                      required
+                      maxLength={200}
+                      className={inputClass}
+                      value={offlinePayment.reference}
+                      onChange={e => setOfflinePayment(previous => ({
+                        ...previous,
+                        reference: e.target.value,
+                        confirmed: false,
+                      }))}
+                    />
+                  </Field>
+
+                  <Field title="Amount Received *">
+                    <input
+                      required
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      className={inputClass}
+                      value={offlinePayment.amount}
+                      onChange={e => setOfflinePayment(previous => ({
+                        ...previous,
+                        amount: e.target.value,
+                        confirmed: false,
+                      }))}
+                    />
+                  </Field>
+
+                  <Field title="Payment Remarks">
+                    <textarea
+                      rows={2}
+                      className={inputClass}
+                      value={offlinePayment.remarks}
+                      onChange={e => setOfflinePayment(previous => ({
+                        ...previous,
+                        remarks: e.target.value,
+                      }))}
+                    />
+                  </Field>
+
+                  <label className="flex items-start gap-3 text-sm font-semibold text-emerald-900">
+                    <input
+                      required
+                      type="checkbox"
+                      checked={offlinePayment.confirmed}
+                      onChange={e => setOfflinePayment(previous => ({
+                        ...previous,
+                        confirmed: e.target.checked,
+                      }))}
+                    />
+
+                    I confirm the full advance has been received by
+                    Aditya Trading. This is not an unpaid request.
+                  </label>
+                </section>
+              )}
+
               {editingRequirement && (
                 <Field title={editingRequirement.status === 'PENDING'
                   ? 'Editing Remarks'
@@ -1452,7 +1668,7 @@ export default function DealerManpowerPage() {
                 <button type="submit" disabled={saving} className={buttonClass}>
                   {saving
                     ? 'Saving...'
-                    : editingRequirement ? 'Save Changes' : 'Create Requirement'}
+                    : editingRequirement ? 'Save Changes' : 'Record Payment & Create Request'}
                 </button>
               </div>
             </form>
@@ -1516,6 +1732,23 @@ export default function DealerManpowerPage() {
                     detail.totalHiringCharge != null
                       ? hiringMoney(detail.totalHiringCharge)
                       : 'Not configured'],
+                  ['Advance Payment',
+                    detail.payment
+                      ? money(detail.payment.paidAmount) + ' Received'
+                      : 'No payment record'],
+                  ['Payment Mode',
+                    detail.payment?.paymentMode === 'ONLINE'
+                      ? 'ICICI (Aditya Trading)'
+                      : label(detail.payment?.paymentMode || '')],
+                  ['Payment Reference',
+                    detail.payment?.paymentReference],
+                  ['Payment Date',
+                    dateTime(detail.payment?.paidAt || undefined)],
+                  ['Payment Recorded By',
+                    detail.payment?.paymentRecordedByName ||
+                    (detail.payment?.paymentMode === 'ONLINE'
+                      ? 'ICICI verified payment'
+                      : '—')],
                   ['Employment Type', label(detail.employmentType)],
                   ['Vacancies', detail.vacancies],
                   ['Department', detail.department],
@@ -1542,6 +1775,7 @@ export default function DealerManpowerPage() {
                 ['Dealer Remarks', detail.dealerRemarks],
                 ['Internal Remarks', detail.internalRemarks],
                 ['Status Remarks', detail.statusRemarks],
+                ['Payment Remarks', detail.payment?.paymentRemarks],
               ].map(([title, value]) => value && (
                 <div key={title}>
                   <h3 className="text-sm font-bold">{title}</h3>
@@ -1689,20 +1923,28 @@ export default function DealerManpowerPage() {
                   >
                     <option value="">Select next status</option>
                     {TRANSITIONS[detail.status].map((value) => (
-                      <option key={value} value={value}>{label(value)}</option>
+                      <option key={value} value={value}>{value === 'FILLED' ? 'Mark as Fulfilled' : label(value)}</option>
                     ))}
                   </select>
 
                   <textarea
                     rows={3}
                     className={inputClass}
-                    placeholder="Enter remarks"
+                    placeholder={
+                      nextStatus === 'FILLED'
+                        ? 'Enter fulfilment details (required)'
+                        : 'Enter remarks'
+                    }
                     value={remarks}
                     onChange={(e) => setRemarks(e.target.value)}
                   />
 
                   <button
-                    disabled={!nextStatus || saving}
+                    disabled={
+                      !nextStatus ||
+                      saving ||
+                      (nextStatus === 'FILLED' && !remarks.trim())
+                    }
                     onClick={updateStatus}
                     className={buttonClass}
                   >

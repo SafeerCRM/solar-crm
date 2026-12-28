@@ -1,3 +1,4 @@
+import { DealerManpowerService } from '../dealer-manpower/dealer-manpower.service';
 import {
   BadGatewayException,
   BadRequestException,
@@ -89,7 +90,8 @@ amount: number;
   | 'DEALER_INSURANCE'
   | 'CUSTOMER_INSURANCE'
   | 'CUSTOMER_AFTER_SALES'
-  | 'CUSTOMER_CLEANING';
+  | 'CUSTOMER_CLEANING'
+  | 'DEALER_MANPOWER';
 
 /*
  * Only CUSTOMER_AFTER_SALES uses this.
@@ -156,6 +158,8 @@ private readonly customerAfterSalesCheckoutFinalizerService:
 
   private readonly customerCleaningCheckoutFinalizerService:
   CustomerCleaningCheckoutFinalizerService,
+
+  private readonly dealerManpowerService: DealerManpowerService,
 
 private readonly projectService:
   ProjectService,
@@ -1812,6 +1816,415 @@ if (
      */
     throw new BadRequestException(
       'After-sales payment initiation is already in progress. Please try again shortly.',
+    );
+  }
+}
+
+async initiateDealerManpowerPayment(
+  input: InitiatePaymentInput,
+) {
+  /*
+   * This wrapper is ONLY for Dealer Portal
+   * manpower payments through ADITYA TRADING.
+   */
+  if (
+    input.purpose !==
+      IciciPaymentPurpose.DEALER_MANPOWER ||
+    input.merchantAccount !==
+      IciciMerchantAccount.TRADING
+  ) {
+    throw new BadRequestException(
+      'Invalid dealer manpower payment configuration',
+    );
+  }
+
+  const referenceId =
+    Number(
+      input.referenceId,
+    );
+
+  const dealerId =
+    Number(
+      input.dealerId,
+    );
+
+  if (
+    !Number.isInteger(referenceId) ||
+    referenceId <= 0 ||
+    !Number.isInteger(dealerId) ||
+    dealerId <= 0
+  ) {
+    throw new BadRequestException(
+      'Invalid dealer manpower payment reference',
+    );
+  }
+
+  const checkout =
+    await this.dealerManpowerService.getDealerCheckout(
+      dealerId,
+      referenceId,
+    );
+
+  if (
+    checkout.status === 'COMPLETED' ||
+    checkout.status === 'CANCELLED'
+  ) {
+    throw new BadRequestException(
+      'This manpower checkout is no longer payable',
+    );
+  }
+
+  const checkoutAmount = Number(
+    checkout.totalHiringCharge,
+  );
+
+  if (
+    !Number.isFinite(checkoutAmount) ||
+    checkoutAmount <= 0 ||
+    !Number.isFinite(Number(input.amount)) ||
+    Math.round(Number(input.amount) * 100) !==
+      Math.round(checkoutAmount * 100)
+  ) {
+    throw new BadRequestException(
+      'Manpower checkout payment amount mismatch',
+    );
+  }
+
+  input = {
+    ...input,
+    amount: checkoutAmount,
+  };
+
+  const previousTransaction =
+    await this.transactionRepository
+      .createQueryBuilder(
+        'transaction',
+      )
+      .where(
+        'transaction.purpose = :purpose',
+        {
+          purpose:
+            IciciPaymentPurpose
+              .DEALER_MANPOWER,
+        },
+      )
+      .andWhere(
+        'transaction.referenceId = :referenceId',
+        {
+          referenceId,
+        },
+      )
+      .andWhere(
+        'transaction.dealerId = :dealerId',
+        {
+          dealerId,
+        },
+      )
+      .andWhere(
+        'transaction.merchantAccount = :merchantAccount',
+        {
+          merchantAccount:
+            IciciMerchantAccount.TRADING,
+        },
+      )
+      .orderBy(
+        'transaction.createdAt',
+        'DESC',
+      )
+      .getOne();
+
+  if (
+    previousTransaction &&
+    (
+      previousTransaction.status ===
+        IciciPaymentTransactionStatus.CREATED ||
+      previousTransaction.status ===
+        IciciPaymentTransactionStatus.INITIATED ||
+      previousTransaction.status ===
+        IciciPaymentTransactionStatus.PENDING
+    )
+  ) {
+    await this.updateActivePaymentSource(
+      previousTransaction,
+      input.paymentSource,
+    );
+  }
+
+  if (
+    previousTransaction?.status ===
+      IciciPaymentTransactionStatus.SUCCESS
+  ) {
+    await this.dispatchSuccessfulTransaction(
+      previousTransaction,
+    );
+
+    throw new BadRequestException(
+      'Manpower payment has already been completed',
+    );
+  }
+
+  /*
+   * A PENDING transaction may already represent
+   * money received by ICICI. Reconcile it before
+   * ever allowing another payment attempt.
+   */
+  if (
+    previousTransaction?.status ===
+      IciciPaymentTransactionStatus.PENDING
+  ) {
+    const reconciled =
+      await this.reconcileTransactionStatus(
+        previousTransaction,
+      );
+
+    if (
+      reconciled.status ===
+        IciciPaymentTransactionStatus.SUCCESS
+    ) {
+      throw new BadRequestException(
+        'Manpower payment has already been completed',
+      );
+    }
+
+    if (
+      reconciled.status ===
+        IciciPaymentTransactionStatus.PENDING
+    ) {
+      throw new BadRequestException(
+        'Previous manpower payment is still being processed. Please try again later.',
+      );
+    }
+
+    /*
+     * FAILED may continue and create a fresh
+     * payment attempt.
+     */
+  }
+
+  /*
+   * Reuse a recent hosted ICICI session instead
+   * of creating another transaction.
+   */
+  if (
+    previousTransaction?.status ===
+      IciciPaymentTransactionStatus.INITIATED
+  ) {
+    const initiatedAt =
+      previousTransaction.initiatedAt ||
+      previousTransaction.createdAt;
+
+    const ageMilliseconds =
+      Date.now() -
+      new Date(
+        initiatedAt,
+      ).getTime();
+
+    const reuseWindowMilliseconds =
+      15 * 60 * 1000;
+
+    if (
+      previousTransaction.redirectUri &&
+      previousTransaction.transactionContext &&
+      Number.isFinite(
+        ageMilliseconds,
+      ) &&
+      ageMilliseconds >= 0 &&
+      ageMilliseconds <=
+        reuseWindowMilliseconds
+    ) {
+      return {
+        success: true,
+        transactionId:
+          previousTransaction.id,
+        merchantTxnNo:
+          previousTransaction
+            .merchantTxnNo,
+        amount:
+          Number(
+            previousTransaction.amount,
+          ),
+        status:
+          previousTransaction.status,
+        paymentUrl:
+          `${previousTransaction.redirectUri}?tranCtx=${encodeURIComponent(
+            previousTransaction
+              .transactionContext ||
+              '',
+          )}`,
+        reused: true,
+      };
+    }
+
+    /*
+     * Never assume an old INITIATED session
+     * failed. Ask ICICI before allowing retry.
+     */
+    const reconciled =
+      await this.reconcileTransactionStatus(
+        previousTransaction,
+      );
+
+    if (
+      reconciled.status ===
+        IciciPaymentTransactionStatus.SUCCESS
+    ) {
+      throw new BadRequestException(
+        'Manpower payment has already been completed',
+      );
+    }
+
+    if (
+      reconciled.status ===
+        IciciPaymentTransactionStatus.PENDING ||
+      reconciled.status ===
+        IciciPaymentTransactionStatus.INITIATED
+    ) {
+      throw new BadRequestException(
+        'Previous manpower payment is still being processed. Please try again later.',
+      );
+    }
+
+    if (
+      reconciled.status !==
+        IciciPaymentTransactionStatus.FAILED
+    ) {
+      throw new BadRequestException(
+        'Previous manpower payment could not be confirmed as failed',
+      );
+    }
+  }
+
+  /*
+   * Only a confirmed failed/terminal previous
+   * attempt may reach fresh ICICI initiation.
+   */
+  try {
+    return await this.initiatePayment({
+      ...input,
+      businessSettlementType:
+        'DEALER_MANPOWER',
+    });
+  } catch (error: any) {
+    /*
+     * The DB active-attempt index will prevent
+     * two simultaneous Manpower transactions
+     * for the same checkout.
+     */
+    if (
+      error?.code !== '23505'
+    ) {
+      throw error;
+    }
+
+    const concurrentTransaction =
+      await this.transactionRepository
+        .createQueryBuilder(
+          'transaction',
+        )
+        .where(
+          'transaction.purpose = :purpose',
+          {
+            purpose:
+              IciciPaymentPurpose
+                .DEALER_MANPOWER,
+          },
+        )
+        .andWhere(
+          'transaction.referenceId = :referenceId',
+          {
+            referenceId,
+          },
+        )
+        .andWhere(
+          'transaction.dealerId = :dealerId',
+          {
+            dealerId,
+          },
+        )
+        .andWhere(
+          'transaction.merchantAccount = :merchantAccount',
+          {
+            merchantAccount:
+              IciciMerchantAccount.TRADING,
+          },
+        )
+        .andWhere(
+          'transaction.status IN (:...activeStatuses)',
+          {
+            activeStatuses: [
+              IciciPaymentTransactionStatus.CREATED,
+              IciciPaymentTransactionStatus.INITIATED,
+              IciciPaymentTransactionStatus.PENDING,
+            ],
+          },
+        )
+        .orderBy(
+          'transaction.createdAt',
+          'DESC',
+        )
+        .getOne();
+
+    if (
+      !concurrentTransaction
+    ) {
+      throw error;
+    }
+
+    await this.updateActivePaymentSource(
+      concurrentTransaction,
+      input.paymentSource,
+    );
+
+    const businessSettlementType =
+      String(
+        concurrentTransaction
+          .gatewayMetadata
+          ?.businessSettlementType ||
+          '',
+      );
+
+    if (
+      businessSettlementType !==
+        'DEALER_MANPOWER'
+    ) {
+      throw error;
+    }
+
+    /*
+     * If the concurrent request already obtained
+     * an ICICI hosted session, reuse it.
+     */
+    if (
+      concurrentTransaction.status ===
+        IciciPaymentTransactionStatus.INITIATED &&
+      concurrentTransaction.redirectUri &&
+      concurrentTransaction.transactionContext
+    ) {
+      return {
+        success: true,
+        transactionId:
+          concurrentTransaction.id,
+        merchantTxnNo:
+          concurrentTransaction
+            .merchantTxnNo,
+        amount:
+          Number(
+            concurrentTransaction.amount,
+          ),
+        status:
+          concurrentTransaction.status,
+        paymentUrl:
+          `${concurrentTransaction.redirectUri}?tranCtx=${encodeURIComponent(
+            concurrentTransaction
+              .transactionContext ||
+              '',
+          )}`,
+        reused: true,
+      };
+    }
+
+    throw new BadRequestException(
+      'Manpower payment initiation is already in progress. Please try again shortly.',
     );
   }
 }
@@ -4517,6 +4930,16 @@ private async dispatchSuccessfulTransaction(
  */
 if (
   transaction.purpose ===
+    IciciPaymentPurpose.DEALER_MANPOWER
+) {
+  await this.dealerManpowerService
+    .finalizePaidDealerCheckout(transaction.id);
+
+  return;
+}
+
+if (
+  transaction.purpose ===
     IciciPaymentPurpose.CUSTOMER_CLEANING
 ) {
   if (
@@ -5046,6 +5469,134 @@ if (
   return;
 }
 }
+
+  async recoverDealerManpowerPayment(
+    dealerId: number,
+    checkoutId: number,
+  ) {
+    const checkout =
+      await this.dealerManpowerService.getDealerCheckout(
+        dealerId,
+        checkoutId,
+      );
+
+    if (checkout.status === 'COMPLETED') {
+      return {
+        checkout,
+        paymentStatus: 'SUCCESS',
+        businessSettlementStatus: 'SETTLED',
+      };
+    }
+
+    const transactions =
+      await this.transactionRepository.find({
+        where: {
+          purpose: IciciPaymentPurpose.DEALER_MANPOWER,
+          merchantAccount: IciciMerchantAccount.TRADING,
+          referenceId: checkoutId,
+          dealerId,
+        },
+        order: { id: 'DESC' },
+      });
+
+    const transaction =
+      transactions.find(
+        item =>
+          item.status === IciciPaymentTransactionStatus.SUCCESS,
+      ) ||
+      transactions.find(
+        item =>
+          item.status === IciciPaymentTransactionStatus.PENDING ||
+          item.status === IciciPaymentTransactionStatus.INITIATED ||
+          item.status === IciciPaymentTransactionStatus.CREATED,
+      ) ||
+      transactions[0];
+
+    if (!transaction) {
+      return {
+        checkout,
+        paymentStatus: 'NOT_STARTED',
+        businessSettlementStatus: null,
+      };
+    }
+
+    let resolved = transaction;
+
+    if (
+      transaction.status ===
+      IciciPaymentTransactionStatus.SUCCESS
+    ) {
+      try {
+        await this.dispatchSuccessfulTransaction(transaction);
+
+        await this.transactionRepository.update(
+          transaction.id,
+          {
+            gatewayMetadata: {
+              ...(transaction.gatewayMetadata || {}),
+              businessSettlementStatus: 'SETTLED',
+              businessSettlementAt: new Date().toISOString(),
+              businessSettlementError: null,
+            } as any,
+          },
+        );
+      } catch (error: any) {
+        await this.transactionRepository.update(
+          transaction.id,
+          {
+            gatewayMetadata: {
+              ...(transaction.gatewayMetadata || {}),
+              businessSettlementStatus: 'REQUIRES_RECONCILIATION',
+              businessSettlementFailedAt: new Date().toISOString(),
+              businessSettlementError: String(
+                error?.message || 'Manpower settlement failed',
+              ).slice(0, 500),
+            } as any,
+          },
+        );
+      }
+
+      resolved =
+        await this.transactionRepository.findOneBy({
+          id: transaction.id,
+        }) || transaction;
+
+    } else if (
+      transaction.status === IciciPaymentTransactionStatus.PENDING ||
+      transaction.status === IciciPaymentTransactionStatus.INITIATED ||
+      transaction.status === IciciPaymentTransactionStatus.CREATED
+    ) {
+      const lastChecked = transaction.lastStatusCheckedAt
+        ? new Date(transaction.lastStatusCheckedAt).getTime()
+        : 0;
+
+      const age = Date.now() -
+        new Date(transaction.createdAt).getTime();
+
+      if (
+        age >= 30000 &&
+        Date.now() - lastChecked >= 30000
+      ) {
+        resolved =
+          await this.reconcileTransactionStatus(transaction);
+      }
+    }
+
+    const refreshedCheckout =
+      await this.dealerManpowerService.getDealerCheckout(
+        dealerId,
+        checkoutId,
+      );
+
+    return {
+      checkout: refreshedCheckout,
+      paymentStatus: resolved.status,
+      businessSettlementStatus:
+        refreshedCheckout.status === 'COMPLETED'
+          ? 'SETTLED'
+          : resolved.gatewayMetadata?.businessSettlementStatus || null,
+    };
+  }
 
   private async reconcileTransactionStatus(
   transaction: IciciPaymentTransaction,

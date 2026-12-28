@@ -1,3 +1,4 @@
+import { DealerManpowerModule } from '../dealer-manpower/dealer-manpower.module';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
@@ -60,6 +61,7 @@ CustomerCleaningReminder,
 IciciPaymentLaunch,
 ]),
 ProjectModule,
+    DealerManpowerModule,
   ],
   providers: [
   CustomerAfterSalesCheckoutFinalizerService,

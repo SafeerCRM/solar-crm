@@ -1,3 +1,5 @@
+import { DealerManpowerPaymentSettings } from './dealer-manpower-payment-settings.entity';
+import { DealerManpowerCheckout } from './dealer-manpower-checkout.entity';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
@@ -36,6 +38,8 @@ import { DealerManpowerCatalogueController } from './dealer-manpower-catalogue.c
 @Module({
   imports: [
     TypeOrmModule.forFeature([
+      DealerManpowerCheckout,
+      DealerManpowerPaymentSettings,
       DealerManpowerHiringService,
       RecruitmentCandidate,
       DealerManpowerCandidate,

@@ -2,6 +2,8 @@
 
 import { useEffect, useState, useRef } from 'react';
 import type { FormEvent } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { Browser } from '@capacitor/browser';
 
 const API = process.env.NEXT_PUBLIC_API_BASE_URL;
 
@@ -24,6 +26,31 @@ type HiringRequest = {
   status: string;
   createdAt: string;
 };
+
+type ManpowerCheckout = {
+  id: number;
+  clientRequestId: string;
+  serviceId: number;
+  serviceName: string;
+  vacancies: number;
+  hiringChargePerCandidate: number;
+  totalHiringCharge: number;
+  requirementDetails?: {
+    workCity?: string;
+  };
+  status: string;
+  createdRequirementId?: number | null;
+  paidAmount?: number | null;
+  paidAt?: string | null;
+  createdAt: string;
+};
+
+function checkoutList(data: any): ManpowerCheckout[] {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.data)) return data.data;
+
+  throw new Error('Unable to load payment records');
+}
 
 const EMPTY_FORM = {
   vacancies: '1',
@@ -114,6 +141,9 @@ export default function DealerManpowerPage() {
   const [services, setServices] = useState<HiringService[]>([]);
   const [requests, setRequests] = useState<HiringRequest[]>([]);
 
+  const [checkouts, setCheckouts] =
+    useState<ManpowerCheckout[]>([]);
+
   const [selected, setSelected] =
     useState<HiringService | null>(null);
 
@@ -138,8 +168,14 @@ export default function DealerManpowerPage() {
     setError('');
 
     try {
-      const data = await request('services');
+      const [data, checkoutData] =
+        await Promise.all([
+          request('services'),
+          request('checkouts'),
+        ]);
+
       setServices(Array.isArray(data) ? data : []);
+      setCheckouts(checkoutList(checkoutData));
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -152,9 +188,15 @@ export default function DealerManpowerPage() {
     setError('');
 
     try {
-      const data = await request(
-        `requirements?page=${pageNumber}&limit=10`,
-      );
+      const [data, checkoutData] =
+        await Promise.all([
+          request(
+            `requirements?page=${pageNumber}&limit=10`,
+          ),
+          request('checkouts'),
+        ]);
+
+      setCheckouts(checkoutList(checkoutData));
 
       setRequests(Array.isArray(data.data) ? data.data : []);
       setPage(Number(data.page || 1));
@@ -168,7 +210,16 @@ export default function DealerManpowerPage() {
   }
 
   useEffect(() => {
-    void loadServices();
+    const params = new URLSearchParams(
+      window.location.search,
+    );
+
+    if (params.get('payment') === 'manpower') {
+      setTab('REQUESTS');
+      void loadRequests(1);
+    } else {
+      void loadServices();
+    }
   }, []);
 
   function changeTab(value: 'SERVICES' | 'REQUESTS') {
@@ -216,6 +267,185 @@ export default function DealerManpowerPage() {
       ...previous,
       [key]: value,
     }));
+  }
+
+  async function checkCheckoutPayment(
+    checkoutId: number,
+    proceedToPayment: boolean,
+  ) {
+    const result = await request(
+      `checkouts/${checkoutId}/payment/status`,
+      {
+        method: 'POST',
+      },
+    );
+
+    const checkout = result?.checkout as ManpowerCheckout;
+
+    if (
+      !checkout ||
+      checkout.id !== checkoutId
+    ) {
+      throw new Error('Invalid payment status response');
+    }
+
+    setCheckouts(previous =>
+      previous.some(item => item.id === checkout.id)
+        ? previous.map(item =>
+            item.id === checkout.id ? checkout : item,
+          )
+        : [checkout, ...previous],
+    );
+
+    const paymentStatus = String(
+      result.paymentStatus || '',
+    ).toUpperCase();
+
+    if (
+      checkout.status === 'COMPLETED' &&
+      checkout.createdRequirementId
+    ) {
+      await loadRequests(1);
+
+      setSuccess(
+        `Payment verified. Hiring request MP-${String(
+          checkout.createdRequirementId,
+        ).padStart(6, '0')} has been created.`,
+      );
+
+      return;
+    }
+
+    if (
+      paymentStatus === 'SUCCESS' ||
+      checkout.status === 'PAID'
+    ) {
+      throw new Error(
+        'Payment has been received but request confirmation is pending. Do not pay again. Use Check Payment Status.',
+      );
+    }
+
+    if (checkout.status === 'CANCELLED') {
+      throw new Error(
+        'This payment request has been cancelled',
+      );
+    }
+
+    if (
+      !['PENDING', 'FAILED'].includes(checkout.status)
+    ) {
+      throw new Error(
+        'Payment status needs verification. Please contact Aditya Trading if the issue continues.',
+      );
+    }
+
+    if (!proceedToPayment) {
+      if (paymentStatus === 'FAILED') {
+        setSuccess(
+          'The previous payment failed. You may retry payment.',
+        );
+      } else if (paymentStatus === 'NOT_STARTED') {
+        setSuccess(
+          'Payment has not been started.',
+        );
+      } else {
+        setSuccess(
+          'Payment has not yet been confirmed. Please check again after some time.',
+        );
+      }
+
+      return;
+    }
+
+    if (
+      ![
+        'NOT_STARTED',
+        'FAILED',
+        'INITIATED',
+      ].includes(paymentStatus)
+    ) {
+      throw new Error(
+        'A previous payment may still be processing. Check payment status before attempting another payment.',
+      );
+    }
+
+    const paymentSource =
+      Capacitor.isNativePlatform()
+        ? 'APP'
+        : 'WEB';
+
+    const launch = await request(
+      `checkouts/${checkoutId}/payment/launch`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          paymentSource,
+        }),
+      },
+    );
+
+    const launchUrl = String(
+      launch?.launchUrl || '',
+    ).trim();
+
+    if (!launchUrl) {
+      throw new Error(
+        'Payment launch URL was not returned',
+      );
+    }
+
+    let parsedUrl: URL;
+
+    try {
+      parsedUrl = new URL(launchUrl);
+    } catch {
+      throw new Error(
+        'Invalid payment launch URL',
+      );
+    }
+
+    if (
+      parsedUrl.origin !==
+        'https://adityasolars.co.in' ||
+      parsedUrl.pathname !==
+        '/payment/launch'
+    ) {
+      throw new Error(
+        'Unexpected payment launch URL',
+      );
+    }
+
+    if (Capacitor.isNativePlatform()) {
+      await Browser.open({
+        url: launchUrl,
+      });
+    } else {
+      window.location.href = launchUrl;
+    }
+  }
+
+  async function handleCheckoutPayment(
+    checkoutId: number,
+    proceedToPayment: boolean,
+  ) {
+    if (submitLock.current) return;
+
+    submitLock.current = true;
+    setSaving(true);
+    setError('');
+    setSuccess('');
+
+    try {
+      await checkCheckoutPayment(
+        checkoutId,
+        proceedToPayment,
+      );
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      submitLock.current = false;
+      setSaving(false);
+    }
   }
 
   async function submitRequest(e: FormEvent) {
@@ -276,13 +506,24 @@ export default function DealerManpowerPage() {
     setError('');
 
     try {
-      const data = await request('requirements', {
+      const data = await request('checkouts', {
         method: 'POST',
         body: JSON.stringify({
           ...JSON.parse(payload),
           clientRequestId: clientRequestId.current,
         }),
       });
+
+      const checkoutId = Number(data?.id);
+
+      if (
+        !Number.isSafeInteger(checkoutId) ||
+        checkoutId <= 0
+      ) {
+        throw new Error(
+          'Unable to confirm checkout creation. Retry with the same details.',
+        );
+      }
 
       clientRequestId.current = null;
       submittedPayload.current = null;
@@ -291,11 +532,19 @@ export default function DealerManpowerPage() {
       setForm({ ...EMPTY_FORM });
       setTab('REQUESTS');
 
-      setSuccess(
-        `Hiring request MP-${String(data.id).padStart(6, '0')} submitted successfully.`,
-      );
+      setCheckouts(previous => [
+        data,
+        ...previous.filter(item =>
+          item.id !== checkoutId,
+        ),
+      ]);
 
       await loadRequests(1);
+
+      await checkCheckoutPayment(
+        checkoutId,
+        true,
+      );
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -303,6 +552,12 @@ export default function DealerManpowerPage() {
       setSaving(false);
     }
   }
+
+  const pendingCheckouts = checkouts.filter(
+    item =>
+      item.status !== 'COMPLETED' &&
+      item.status !== 'CANCELLED',
+  );
 
   const filteredServices = services.filter(item =>
     `${item.name} ${item.description || ''}`
@@ -338,19 +593,24 @@ export default function DealerManpowerPage() {
 
           <p className="mt-2 text-sm text-white/70">
             Find suitable staff for your business through
-            Aditya Solars recruitment services.
+            Aditya Trading recruitment services.
           </p>
 
           <div className="mt-4 rounded-xl bg-orange-500/10 p-3 text-xs text-orange-200">
-            One-time hiring charges. Staff salary and employment
-            remain your responsibility.
+            One-time hiring charges payable in advance through ICICI.
+            Staff salary and employment remain your responsibility.
           </div>
         </header>
 
         <div className="grid grid-cols-2 gap-2 rounded-2xl bg-white/10 p-2">
           {([
             ['SERVICES', 'Available Services'],
-            ['REQUESTS', 'My Requests'],
+            [
+              'REQUESTS',
+              pendingCheckouts.length
+                ? `My Requests (${pendingCheckouts.length} pending payment)`
+                : 'My Requests',
+            ],
           ] as const).map(([value, label]) => (
             <button
               key={value}
@@ -391,6 +651,19 @@ export default function DealerManpowerPage() {
           </div>
         ) : tab === 'SERVICES' ? (
           <section className="space-y-4">
+
+            {pendingCheckouts.length > 0 && (
+              <div className="rounded-xl bg-amber-100 p-4 text-sm text-amber-900">
+                You have unfinished hiring payments.
+                <button
+                  disabled={saving}
+                  onClick={() => changeTab('REQUESTS')}
+                  className="ml-2 font-bold underline"
+                >
+                  View payments
+                </button>
+              </div>
+            )}
 
             <input
               className={inputClass}
@@ -452,7 +725,7 @@ export default function DealerManpowerPage() {
                       onClick={() => openRequest(item)}
                       className="mt-5 w-full rounded-xl bg-orange-400 px-4 py-3 font-black text-slate-950"
                     >
-                      Raise Hiring Request
+                      Request Staff
                     </button>
                   </article>
                 ))}
@@ -467,12 +740,101 @@ export default function DealerManpowerPage() {
               </h2>
 
               <button
+                disabled={saving}
                 onClick={() => loadRequests(page)}
-                className="text-sm font-bold text-orange-300"
+                className="text-sm font-bold text-orange-300 disabled:opacity-50"
               >
                 Refresh
               </button>
             </div>
+
+            {pendingCheckouts.length > 0 && (
+              <div className="space-y-3">
+                <h2 className="font-bold text-orange-200">
+                  Pending Payments
+                </h2>
+
+                {pendingCheckouts.map(item => (
+                  <article
+                    key={item.id}
+                    className="rounded-2xl border border-amber-200 bg-white p-5 text-slate-900"
+                  >
+                    <div className="flex flex-wrap justify-between gap-2">
+                      <div>
+                        <p className="text-xs text-slate-500">
+                          Checkout #{item.id}
+                        </p>
+
+                        <h3 className="font-black">
+                          {item.serviceName}
+                        </h3>
+                      </div>
+
+                      <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800">
+                        {item.status === 'PAID'
+                          ? 'Confirmation Pending'
+                          : 'Payment Verification Pending'}
+                      </span>
+                    </div>
+
+                    <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3">
+                      <div>
+                        <p className="text-xs text-slate-500">
+                          Candidates
+                        </p>
+                        <p className="font-bold">
+                          {item.vacancies}
+                        </p>
+                      </div>
+
+                      <div>
+                        <p className="text-xs text-slate-500">
+                          Advance Amount
+                        </p>
+                        <p className="font-black text-emerald-700">
+                          {money(item.totalHiringCharge)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <p className="mt-3 text-sm text-slate-600">
+                      Work city: {item.requirementDetails?.workCity || '—'}
+                    </p>
+
+                    <p className="mt-2 text-xs text-slate-500">
+                      Your hiring request will be created
+                      after successful payment verification.
+                      If you have already paid, check the payment
+                      status before proceeding.
+                    </p>
+
+                    <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                      {item.status !== 'PAID' && (
+                        <button
+                          disabled={saving}
+                          onClick={() =>
+                            handleCheckoutPayment(item.id, true)
+                          }
+                          className="rounded-xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white disabled:opacity-50"
+                        >
+                          Pay / Resume Payment
+                        </button>
+                      )}
+
+                      <button
+                        disabled={saving}
+                        onClick={() =>
+                          handleCheckoutPayment(item.id, false)
+                        }
+                        className="rounded-xl border border-slate-300 px-4 py-3 text-sm font-bold disabled:opacity-50"
+                      >
+                        Check Payment Status
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
 
             {requests.length === 0 ? (
               <div className="rounded-2xl bg-white/10 p-8 text-center">
@@ -536,6 +898,32 @@ export default function DealerManpowerPage() {
                 <p className="mt-4 text-xs text-slate-500">
                   Requested on {new Date(item.createdAt).toLocaleDateString('en-IN')}
                 </p>
+
+                {checkouts
+                  .filter(payment =>
+                    payment.createdRequirementId === item.id &&
+                    payment.status === 'COMPLETED',
+                  )
+                  .map(payment => (
+                    <div
+                      key={payment.id}
+                      className="mt-3 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800"
+                    >
+                      <p className="font-bold">
+                        Advance Payment Received
+                      </p>
+
+                      <p className="mt-1">
+                        {money(payment.paidAmount ?? 0)}
+                      </p>
+
+                      {payment.paidAt && (
+                        <p className="mt-1 text-xs">
+                          {new Date(payment.paidAt).toLocaleString('en-IN')}
+                        </p>
+                      )}
+                    </div>
+                  ))}
               </article>
             ))}
 
@@ -719,17 +1107,21 @@ export default function DealerManpowerPage() {
                   </div>
 
                   <p className="mt-3 text-xs text-slate-600">
+                    100% advance payment is required through ICICI.
+                    Your request will be raised automatically
+                    after payment verification.
                     Candidate salary is separate.
-                    Submitting this request does not collect payment.
                   </p>
                 </div>
 
                 <button
                   type="submit"
-                  disabled={saving}
-                  className="w-full rounded-xl bg-orange-400 px-4 py-4 font-black text-slate-950 disabled:opacity-50"
+                  disabled={saving || totalCharge <= 0}
+                  className="w-full rounded-xl bg-emerald-700 px-4 py-4 font-black text-white disabled:opacity-50"
                 >
-                  {saving ? 'Submitting...' : 'Confirm Hiring Request'}
+                  {saving
+                    ? 'Preparing Payment...'
+                    : `Pay ${money(totalCharge)} & Raise Request`}
                 </button>
               </form>
             </section>

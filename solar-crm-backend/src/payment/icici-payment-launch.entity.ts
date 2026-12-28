@@ -7,6 +7,7 @@ import {
 } from 'typeorm';
 
 export enum IciciPaymentLaunchPurpose {
+  DEALER_MANPOWER = 'DEALER_MANPOWER',
   DEALER_ORDER =
     'DEALER_ORDER',
 

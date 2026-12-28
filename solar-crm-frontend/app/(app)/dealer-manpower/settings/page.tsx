@@ -52,6 +52,90 @@ export default function HiringServiceSettings() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState({ ...EMPTY_FORM });
 
+  const [paymentPolicy, setPaymentPolicy] = useState<{
+    allowOfflinePayments: boolean;
+  } | null>(null);
+
+  const [policySaving, setPolicySaving] = useState(false);
+  const [policyError, setPolicyError] = useState('');
+  const [isOwner, setIsOwner] = useState(false);
+
+  async function loadPaymentPolicy() {
+    try {
+      const res = await axios.get(
+        `${API}/dealer-manpower/payment-settings`,
+        { headers: getAuthHeaders() },
+      );
+
+      setPaymentPolicy(res.data);
+      setPolicyError('');
+    } catch (err) {
+      setPolicyError(errorMessage(err));
+    }
+  }
+
+  useEffect(() => {
+    try {
+      const token =
+        getAuthHeaders().Authorization?.split(' ')[1];
+
+      if (token) {
+        const part = token.split('.')[1]
+          .replace(/-/g, '+')
+          .replace(/_/g, '/');
+
+        const payload = JSON.parse(
+          atob(
+            part.padEnd(
+              Math.ceil(part.length / 4) * 4,
+              '=',
+            ),
+          ),
+        );
+
+        setIsOwner(
+          Array.isArray(payload.roles) &&
+          payload.roles.includes('OWNER'),
+        );
+      }
+    } catch {
+      setIsOwner(false);
+    }
+
+    void loadPaymentPolicy();
+  }, []);
+
+  async function savePaymentPolicy(
+    allowOfflinePayments: boolean,
+  ) {
+    if (!isOwner || policySaving || !paymentPolicy) return;
+
+    if (
+      allowOfflinePayments &&
+      !window.confirm(
+        'Allow OWNER to record verified offline advance payments for dealer hiring services?',
+      )
+    ) return;
+
+    setPolicySaving(true);
+    setPolicyError('');
+
+    try {
+      const res = await axios.patch(
+        `${API}/dealer-manpower/payment-settings`,
+        { allowOfflinePayments },
+        { headers: getAuthHeaders() },
+      );
+
+      setPaymentPolicy(res.data);
+      setSuccess('Manpower payment policy updated');
+    } catch (err) {
+      setPolicyError(errorMessage(err));
+    } finally {
+      setPolicySaving(false);
+    }
+  }
+
   async function loadServices() {
     setLoading(true);
 
@@ -190,6 +274,83 @@ export default function HiringServiceSettings() {
             + Add Hiring Service
           </button>
         </div>
+      </section>
+
+      <section className="rounded-2xl border bg-white p-5">
+        <h2 className="text-lg font-bold text-gray-900">
+          Payment Settings
+        </h2>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <div className="rounded-xl bg-gray-50 p-3">
+            <p className="text-xs text-gray-500">
+              Advance Payment Required
+            </p>
+            <p className="text-xl font-bold text-emerald-700">
+              100%
+            </p>
+          </div>
+
+          <div className="rounded-xl bg-gray-50 p-3">
+            <p className="text-xs text-gray-500">
+              Online Payment Gateway
+            </p>
+            <p className="font-bold text-gray-900">
+              ICICI · Aditya Trading
+            </p>
+          </div>
+        </div>
+
+        {policyError && (
+          <p className="mt-3 text-sm text-red-700">
+            {policyError}
+          </p>
+        )}
+
+        {paymentPolicy ? (
+          <>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4">
+              <div>
+                <p className="font-bold text-gray-900">
+                  {paymentPolicy.allowOfflinePayments
+                    ? 'Online + Offline Payments'
+                    : 'Online Payments Only'}
+                </p>
+
+                <p className="mt-1 text-sm text-gray-500">
+                  {paymentPolicy.allowOfflinePayments
+                    ? 'OWNER may record confirmed offline advance payments.'
+                    : 'New hiring requests require verified ICICI payments.'}
+                </p>
+              </div>
+
+              {isOwner && (
+                <button
+                  disabled={policySaving}
+                  onClick={() => savePaymentPolicy(
+                    !paymentPolicy.allowOfflinePayments,
+                  )}
+                  className="rounded-xl border px-4 py-3 text-sm font-bold text-gray-800 disabled:opacity-50"
+                >
+                  {policySaving
+                    ? 'Saving...'
+                    : paymentPolicy.allowOfflinePayments
+                      ? 'Switch to Online Only'
+                      : 'Allow Offline Payments'}
+                </button>
+              )}
+            </div>
+          </>
+        ) : (
+          <p className="mt-3 text-sm text-gray-500">
+            Payment settings unavailable or loading.
+          </p>
+        )}
+
+        <p className="mt-3 text-xs text-gray-500">
+          This setting affects manpower services only.
+          Dealer orders and insurance payments are unchanged.
+        </p>
       </section>
 
       <section className="grid grid-cols-3 gap-3">

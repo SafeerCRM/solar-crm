@@ -186,7 +186,9 @@ export class IciciPaymentLaunchService {
         .DEALER_ORDER &&
     input.purpose !==
       IciciPaymentLaunchPurpose
-        .DEALER_INSURANCE
+        .DEALER_INSURANCE &&
+      input.purpose !==
+        IciciPaymentLaunchPurpose.DEALER_MANPOWER
   ) {
     throw new BadRequestException(
       'Invalid payment launch purpose',
@@ -398,7 +400,9 @@ export class IciciPaymentLaunchService {
           .DEALER_ORDER &&
       payload.purpose !==
         IciciPaymentLaunchPurpose
-          .DEALER_INSURANCE
+          .DEALER_INSURANCE &&
+      payload.purpose !==
+        IciciPaymentLaunchPurpose.DEALER_MANPOWER
     ) {
       throw new BadRequestException(
         'Invalid payment launch purpose',

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   Post,
@@ -32,6 +33,23 @@ export class DealerManpowerController {
     private readonly service: DealerManpowerService,
   ) {}
 
+  @Get('payment-settings')
+  getPaymentSettings() {
+    return this.service.getPaymentSettings();
+  }
+
+  @Patch('payment-settings')
+  @Roles('OWNER')
+  updatePaymentSettings(
+    @Body() body: any,
+    @Req() req: any,
+  ) {
+    return this.service.updatePaymentSettings(
+      body,
+      req.user,
+    );
+  }
+
   @Get('dealer-options')
   dealerOptions(@Query('search') search?: string) {
     return this.service.dealerOptions(search);
@@ -43,11 +61,15 @@ export class DealerManpowerController {
   }
 
   @Post('requirements')
+  @Roles('OWNER')
   createRequirement(
     @Body() body: any,
     @Req() req: any,
   ) {
-    return this.service.createRequirement(body, req.user);
+    return this.service.createRequirement(
+      body,
+      req.user,
+    );
   }
 
   @Get('requirements/:id')

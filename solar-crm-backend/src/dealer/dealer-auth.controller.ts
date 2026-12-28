@@ -1,3 +1,4 @@
+import { IciciPaymentService } from '../payment/icici-payment.service';
 import {
   Body,
   Controller,
@@ -32,6 +33,8 @@ export class DealerAuthController {
   constructor(
   private readonly service: DealerService,
   private readonly manpowerService: DealerManpowerService,
+    private readonly iciciPaymentService: IciciPaymentService,
+
 
 
   private readonly paymentLaunchService:
@@ -1053,6 +1056,110 @@ async registerDealerDeviceToken(
       dealerId,
       id,
     );
+  }
+
+  @Post('manpower/checkouts')
+  async createManpowerCheckout(
+    @Req() req: any,
+    @Body() body: any,
+  ) {
+    return this.manpowerService.createDealerCheckout(
+      this.getManpowerDealerId(req),
+      body,
+    );
+  }
+
+  @Get('manpower/checkouts')
+  async manpowerCheckouts(@Req() req: any) {
+    return this.manpowerService.listDealerCheckouts(
+      this.getManpowerDealerId(req),
+    );
+  }
+
+  @Get('manpower/checkouts/:id')
+  async manpowerCheckout(
+    @Req() req: any,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.manpowerService.getDealerCheckout(
+      this.getManpowerDealerId(req),
+      id,
+    );
+  }
+
+  @Post('manpower/checkouts/:id/payment/launch')
+  async createManpowerPaymentLaunch(
+    @Req() req: any,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: any,
+  ) {
+    const dealerId = this.getManpowerDealerId(req);
+
+    const paymentSource = String(
+      body?.paymentSource || 'WEB',
+    ).trim().toUpperCase();
+
+    if (
+      paymentSource !== 'APP' &&
+      paymentSource !== 'WEB'
+    ) {
+      throw new BadRequestException(
+        'Invalid payment source',
+      );
+    }
+
+    const checkout =
+      await this.manpowerService.getDealerCheckout(
+        dealerId,
+        id,
+      );
+
+    if (
+      checkout.status === 'COMPLETED' ||
+      checkout.status === 'CANCELLED'
+    ) {
+      throw new BadRequestException(
+        'This manpower checkout is no longer payable',
+      );
+    }
+
+    const websiteBaseUrl = String(
+      process.env.ICICI_PAYMENT_LAUNCH_BASE_URL || '',
+    ).trim().replace(/\/+$/, '');
+
+    if (
+      websiteBaseUrl !== 'https://adityasolars.co.in'
+    ) {
+      throw new BadRequestException(
+        'Payment launch website is not configured',
+      );
+    }
+
+    const token =
+      await this.paymentLaunchService.createDealerLaunchToken({
+        purpose: IciciPaymentLaunchPurpose.DEALER_MANPOWER,
+        referenceId: id,
+        dealerId,
+        paymentSource,
+      });
+
+    return {
+      success: true,
+      launchUrl:
+        `${websiteBaseUrl}/payment/launch#token=${encodeURIComponent(token)}`,
+    };
+  }
+
+  @Post('manpower/checkouts/:id/payment/status')
+  async recoverManpowerPayment(
+    @Req() req: any,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.iciciPaymentService
+      .recoverDealerManpowerPayment(
+        this.getManpowerDealerId(req),
+        id,
+      );
   }
 
   private getManpowerDealerId(req: any): number {

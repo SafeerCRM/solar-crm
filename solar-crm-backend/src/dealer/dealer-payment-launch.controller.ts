@@ -1,3 +1,10 @@
+import { DealerManpowerService } from '../dealer-manpower/dealer-manpower.service';
+import { IciciPaymentService } from '../payment/icici-payment.service';
+import {
+  IciciMerchantAccount,
+  IciciPaymentPurpose,
+} from '../payment/icici-payment-transaction.entity';
+
 import {
   BadRequestException,
   Body,
@@ -26,6 +33,12 @@ export class DealerPaymentLaunchController {
 
     private readonly paymentLaunchService:
       IciciPaymentLaunchService,
+
+    private readonly manpowerService:
+      DealerManpowerService,
+
+    private readonly iciciPaymentService:
+      IciciPaymentService,
   ) {}
 
   @Post('launch')
@@ -202,6 +215,71 @@ export class DealerPaymentLaunchController {
       payment?.status,
   };
 }
+
+    if (
+      launch.purpose ===
+        IciciPaymentLaunchPurpose.DEALER_MANPOWER
+    ) {
+      const dealerId = Number(launch.dealerId);
+      const checkoutId = Number(launch.referenceId);
+
+      const checkout =
+        await this.manpowerService.getDealerCheckout(
+          dealerId,
+          checkoutId,
+        );
+
+      if (
+        checkout.status === 'COMPLETED' ||
+        checkout.status === 'CANCELLED'
+      ) {
+        throw new BadRequestException(
+          'This manpower checkout is no longer payable',
+        );
+      }
+
+      const amount = Number(checkout.totalHiringCharge);
+
+      if (!Number.isFinite(amount) || amount <= 0) {
+        throw new BadRequestException(
+          'Invalid manpower hiring charge',
+        );
+      }
+
+      const payment =
+        await this.iciciPaymentService
+          .initiateDealerManpowerPayment({
+            merchantAccount: IciciMerchantAccount.TRADING,
+            purpose: IciciPaymentPurpose.DEALER_MANPOWER,
+            referenceId: checkoutId,
+            dealerId,
+            amount,
+            returnUrl,
+            paymentSource: launch.paymentSource,
+          });
+
+      const paymentUrl = String(
+        payment?.paymentUrl || '',
+      ).trim();
+
+      if (
+        !paymentUrl ||
+        !/^https:\/\//i.test(paymentUrl)
+      ) {
+        throw new BadRequestException(
+          'Payment gateway did not return a valid payment page',
+        );
+      }
+
+      return {
+        success: true,
+        paymentUrl,
+        transactionId: payment?.transactionId,
+        merchantTxnNo: payment?.merchantTxnNo,
+        amount: payment?.amount,
+        status: payment?.status,
+      };
+    }
 
     throw new BadRequestException(
       'Unsupported payment launch purpose',

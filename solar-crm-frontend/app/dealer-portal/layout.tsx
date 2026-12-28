@@ -70,6 +70,14 @@ export default function DealerPortalLayout({
           "/dealer-portal/orders";
       }
 
+      if (
+        parsedUrl.pathname ===
+        "/manpower"
+      ) {
+        destination =
+          "/dealer-portal/manpower?payment=manpower";
+      }
+
       if (!destination) {
         return;
       }
