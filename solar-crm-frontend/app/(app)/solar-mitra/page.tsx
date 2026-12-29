@@ -171,6 +171,10 @@ collectionCollectorType?: 'CRM_USER' | 'MANUAL' | null;
 };
 
 type SolarMitraReferral = {
+  customerDetailsRestricted?: boolean;
+  hasLinkedLead?: boolean;
+  hasLinkedMeeting?: boolean;
+  hasLinkedProject?: boolean;
   id: number;
   solarMitraId: number;
   solarMitraName: string;
@@ -180,8 +184,8 @@ type SolarMitraReferral = {
   solarMitraArea?: string | null;
   solarMitraCity?: string | null;
 
-  customerName: string;
-  customerPhone: string;
+  customerName?: string | null;
+  customerPhone?: string | null;
   alternatePhone?: string | null;
   customerAddress?: string | null;
   customerArea?: string | null;
@@ -204,13 +208,14 @@ type SolarMitraReferral = {
 };
 
 type SolarMitraPayout = {
+  customerDetailsRestricted?: boolean;
   id: number;
   solarMitraId: number;
   solarMitraName?: string | null;
   solarMitraBusinessName?: string | null;
 
   referralId: number;
-  projectId: number;
+  projectId?: number | null;
 
   customerName?: string | null;
   customerPhone?: string | null;
@@ -3074,9 +3079,13 @@ useEffect(() => {
           if (!search) return true;
 
           return [
-            item.customerName,
-            item.customerPhone,
-            item.customerCity,
+            ...(item.customerDetailsRestricted
+              ? []
+              : [
+                  item.customerName,
+                  item.customerPhone,
+                  item.customerCity,
+                ]),
             item.solarMitraName,
             item.solarMitraBusinessName,
             item.solarMitraPhone,
@@ -3334,9 +3343,14 @@ const exportZeroReferralMitrasCsv = () => {
         return [
           item.solarMitraName,
           item.solarMitraBusinessName,
-          item.customerName,
-          item.customerPhone,
-          item.projectId,
+          ...(item.customerDetailsRestricted
+            ? []
+            : [
+                item.customerName,
+                item.customerPhone,
+                item.projectId,
+              ]),
+          item.id,
         ].some((value) =>
           String(value || '')
             .toLowerCase()
@@ -5938,6 +5952,7 @@ const exportSolarReferralsCsv = async (
       'Solar Mitra Address',
       'Solar Mitra Area',
       'Solar Mitra City',
+      'Customer Details Access',
       'Customer Name',
       'Customer Phone',
       'Alternate Phone',
@@ -5950,6 +5965,9 @@ const exportSolarReferralsCsv = async (
       'Linked Lead ID',
       'Linked Meeting ID',
       'Linked Project ID',
+      'Lead Created',
+      'Meeting Created',
+      'Project Created',
       'Payout Amount Snapshot',
       'Required Payment Percentage',
       'Payout Terms Snapshotted At',
@@ -5966,18 +5984,24 @@ const exportSolarReferralsCsv = async (
       item.solarMitraAddress,
       item.solarMitraArea,
       item.solarMitraCity,
-      item.customerName,
-      item.customerPhone,
-      item.alternatePhone,
-      item.customerAddress,
-      item.customerArea,
-      item.customerCity,
-      item.remarks,
+      item.customerDetailsRestricted
+        ? 'Restricted - Company Lead'
+        : 'Authorized',
+      item.customerDetailsRestricted ? '' : item.customerName,
+      item.customerDetailsRestricted ? '' : item.customerPhone,
+      item.customerDetailsRestricted ? '' : item.alternatePhone,
+      item.customerDetailsRestricted ? '' : item.customerAddress,
+      item.customerDetailsRestricted ? '' : item.customerArea,
+      item.customerDetailsRestricted ? '' : item.customerCity,
+      item.customerDetailsRestricted ? '' : item.remarks,
       item.sourceType,
       cleanLabel(item.status),
-      item.linkedLeadId,
-      item.linkedMeetingId,
-      item.linkedProjectId,
+      item.customerDetailsRestricted ? '' : item.linkedLeadId,
+      item.customerDetailsRestricted ? '' : item.linkedMeetingId,
+      item.customerDetailsRestricted ? '' : item.linkedProjectId,
+      (item.hasLinkedLead || item.linkedLeadId) ? 'Yes' : 'No',
+      (item.hasLinkedMeeting || item.linkedMeetingId) ? 'Yes' : 'No',
+      (item.hasLinkedProject || item.linkedProjectId) ? 'Yes' : 'No',
       item.payoutAmountSnapshot,
       item.requiredPaymentPercentageSnapshot,
       item.payoutTermsSnapshottedAt,
@@ -6290,11 +6314,15 @@ const exportSolarReferralsCsv = async (
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
                           <p className="font-bold text-gray-900">
-                            {item.customerName}
+                            {item.customerDetailsRestricted
+        ? 'Company Lead'
+        : item.customerName || '—'}
                           </p>
 
                           <p className="text-sm text-gray-500">
-                            {item.customerPhone}
+                            {item.customerDetailsRestricted
+        ? 'Customer details restricted'
+        : item.customerPhone || ''}
                           </p>
                         </div>
 
@@ -9285,7 +9313,11 @@ setMitraCollectionStatus('');
                   event.target.value,
                 )
               }
-              placeholder="Search customer or Solar Mitra..."
+              placeholder={
+      referrals.some((item) => item.customerDetailsRestricted)
+        ? 'Search Solar Mitra name, shop or phone...'
+        : 'Search customer or Solar Mitra...'
+    }
               className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm"
             />
 
@@ -9831,17 +9863,16 @@ setShowReferralMitraOptions(false);
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <h3 className="text-lg font-black text-gray-900">
-                        {
-                          item.customerName
-                        }
+                        {item.customerDetailsRestricted
+        ? 'Company Lead'
+        : item.customerName || '—'}
                       </h3>
 
                       <p className="text-sm font-semibold text-gray-500">
-                        {
-                          item.customerPhone
-                        }
-                        {item.customerCity
-                          ? ` · ${item.customerCity}`
+                        {item.customerDetailsRestricted
+        ? 'Customer details restricted'
+        : item.customerPhone || ''}
+                        {!item.customerDetailsRestricted && item.customerCity ? ` · ${item.customerCity}`
                           : ''}
                       </p>
                     </div>
@@ -9890,9 +9921,11 @@ setShowReferralMitraOptions(false);
                         Lead
                       </p>
                       <p className="mt-1 font-black text-gray-900">
-                        {item.linkedLeadId
-                          ? `#${item.linkedLeadId}`
-                          : '—'}
+                        {item.customerDetailsRestricted
+  ? (item.hasLinkedLead ? 'Created' : '—')
+  : item.linkedLeadId
+    ? `#${item.linkedLeadId}`
+    : '—'}
                       </p>
                     </div>
 
@@ -9901,9 +9934,11 @@ setShowReferralMitraOptions(false);
                         Meeting
                       </p>
                       <p className="mt-1 font-black text-gray-900">
-                        {item.linkedMeetingId
-                          ? `#${item.linkedMeetingId}`
-                          : '—'}
+                        {item.customerDetailsRestricted
+  ? (item.hasLinkedMeeting ? 'Created' : '—')
+  : item.linkedMeetingId
+    ? `#${item.linkedMeetingId}`
+    : '—'}
                       </p>
                     </div>
 
@@ -9912,9 +9947,11 @@ setShowReferralMitraOptions(false);
                         Project
                       </p>
                       <p className="mt-1 font-black text-gray-900">
-                        {item.linkedProjectId
-                          ? `#${item.linkedProjectId}`
-                          : '—'}
+                        {item.customerDetailsRestricted
+  ? (item.hasLinkedProject ? 'Created' : '—')
+  : item.linkedProjectId
+    ? `#${item.linkedProjectId}`
+    : '—'}
                       </p>
                     </div>
 
@@ -9938,7 +9975,7 @@ setShowReferralMitraOptions(false);
                     </div>
                   </div>
 
-                  {item.remarks && (
+                  {!item.customerDetailsRestricted && item.remarks && (
                     <p className="mt-4 text-sm text-gray-600">
                       <span className="font-bold">
                         Remarks:
@@ -9976,7 +10013,11 @@ setShowReferralMitraOptions(false);
                   event.target.value,
                 )
               }
-              placeholder="Search Mitra, customer, phone or project..."
+              placeholder={
+      payouts.some((item) => item.customerDetailsRestricted)
+        ? 'Search Solar Mitra or payout ID...'
+        : 'Search Mitra, customer, phone or project...'
+    }
               className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm"
             />
 
@@ -10047,24 +10088,27 @@ setShowReferralMitraOptions(false);
                         Customer
                       </p>
                       <p className="font-bold text-gray-900">
-                        {item.customerName ||
-                          '—'}
+                        {item.customerDetailsRestricted
+        ? 'Company Lead'
+        : item.customerName || '—'}
                       </p>
                       <p className="text-xs text-gray-500">
-                        {item.customerPhone ||
-                          ''}
+                        {item.customerDetailsRestricted
+        ? 'Customer details restricted'
+        : item.customerPhone || ''}
                       </p>
                     </div>
 
                     <div className="rounded-xl bg-gray-50 p-3">
                       <p className="text-xs text-gray-500">
-                        Project
+                        {item.customerDetailsRestricted ? 'Reference' : 'Project'}
                       </p>
                       <p className="font-black text-gray-900">
-                        #
-                        {
-                          item.projectId
-                        }
+                        {item.customerDetailsRestricted
+        ? `Payout #${item.id}`
+        : item.projectId
+          ? `#${item.projectId}`
+          : '—'}
                       </p>
                     </div>
 
@@ -10124,8 +10168,7 @@ setShowReferralMitraOptions(false);
                             Paid By
                           </p>
                           <p className="text-sm font-bold text-emerald-900">
-                            {item.paidByName ||
-                              '—'}
+                            {item.customerDetailsRestricted ? 'Restricted' : item.paidByName || '—'}
                           </p>
                         </div>
 
@@ -10134,8 +10177,7 @@ setShowReferralMitraOptions(false);
                             Mode
                           </p>
                           <p className="text-sm font-bold text-emerald-900">
-                            {item.paymentMode ||
-                              '—'}
+                            {item.customerDetailsRestricted ? 'Restricted' : item.paymentMode || '—'}
                           </p>
                         </div>
 
@@ -10144,8 +10186,7 @@ setShowReferralMitraOptions(false);
                             Reference
                           </p>
                           <p className="text-sm font-bold text-emerald-900">
-                            {item.paymentReference ||
-                              '—'}
+                            {item.customerDetailsRestricted ? 'Restricted' : item.paymentReference || '—'}
                           </p>
                         </div>
                       </div>
@@ -10160,7 +10201,7 @@ setShowReferralMitraOptions(false);
                       )}
                     </p>
 
-                    {canManagePayoutPayments && (
+                    {canManagePayoutPayments && !item.customerDetailsRestricted && (
   <div className="flex flex-wrap items-center gap-2">
     <button
       type="button"

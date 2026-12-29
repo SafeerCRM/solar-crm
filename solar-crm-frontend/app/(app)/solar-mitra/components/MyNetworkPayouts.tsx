@@ -9,11 +9,8 @@ const API_BASE_URL =
 
 type NetworkPayout = {
   id: number;
-  projectId: number;
-  referralId: number;
   sourceSolarMitraId: number;
   sourceSolarMitraName: string;
-  customerName?: string | null;
   networkLevel: number;
   payoutAmount: string | number;
   status: string;
@@ -28,7 +25,6 @@ type NetworkPayout = {
   payrollId?: number | null;
   payrollReservedAt?: string | null;
   cancelledAt?: string | null;
-  cancellationReason?: string | null;
   recoveryAmount?: string | number;
   recoveredAmount?: string | number;
   recoveryDeductedAmount?: string | number;
@@ -173,14 +169,11 @@ function PayoutCard({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs font-bold text-orange-600">
-              PROJECT #{payout.projectId}
-              {' · '}
               PAYOUT #{payout.id}
             </p>
 
             <h3 className="mt-1 break-words text-lg font-black text-gray-900">
-              {payout.customerName ||
-                `Project #${payout.projectId}`}
+              Network Referral Incentive
             </h3>
 
             <p className="mt-1 break-words text-sm text-gray-500">
@@ -409,8 +402,7 @@ function PayoutCard({
               </p>
 
               <p className="mt-2 text-sm text-red-800">
-                {payout.cancellationReason ||
-                  'Reason not available'}
+                Company project cancellation
               </p>
 
               <p className="mt-1 text-xs text-red-600">
