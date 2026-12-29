@@ -570,6 +570,10 @@ const [selectedStandeeMitraIds, setSelectedStandeeMitraIds] =
 const [referrals, setReferrals] =
   useState<SolarMitraReferral[]>([]);
 
+const [totalReferralCount, setTotalReferralCount] =
+  useState<number | null>(null);
+
+
     const [
   creatorReconciliationCreationMonth,
   setCreatorReconciliationCreationMonth,
@@ -1122,6 +1126,26 @@ const canManagePayoutPayments =
 const isFranchiseHead =
   userRoles.includes('FRANCHISE_HEAD') ||
   userRoles.includes('MARKETING_HEAD');
+
+const canViewAllReferrals =
+  isOwner || isFranchiseHead;
+
+const canViewOwnReferrals =
+  userRoles.includes('SOLAR_MITRA');
+
+const canViewReferrals =
+  canViewAllReferrals || canViewOwnReferrals;
+
+useEffect(() => {
+  if (!canViewReferrals) {
+    setReferrals([]);
+
+    if (activeTab === 'REFERRALS') {
+      setActiveTab('OVERVIEW');
+    }
+  }
+}, [canViewReferrals, activeTab]);
+
 
 const canAssignFranchiseManager =
   (isOwner || isFranchiseHead) &&
@@ -1875,18 +1899,44 @@ try {
 
 
   const loadReferrals = async () => {
+    setTotalReferralCount(null);
+
+    if (!canViewReferrals) {
+      setReferrals([]);
+
+      const res = await axios.get(
+        `${API_BASE_URL}/solar-mitra/referrals/summary`,
+        {
+          headers: getAuthHeaders(),
+        },
+      );
+
+      const count = Number(res.data?.totalReferrals);
+
+      setTotalReferralCount(
+        Number.isSafeInteger(count) && count >= 0
+          ? count
+          : null,
+      );
+
+      return;
+    }
+
     const res = await axios.get(
-      `${API_BASE_URL}/solar-mitra/referrals/list`,
+      canViewAllReferrals
+        ? `${API_BASE_URL}/solar-mitra/referrals/list`
+        : `${API_BASE_URL}/solar-mitra/me/referrals`,
       {
         headers: getAuthHeaders(),
       },
     );
 
-    setReferrals(
-      Array.isArray(res.data)
-        ? res.data
-        : [],
-    );
+    const records = Array.isArray(res.data)
+      ? res.data
+      : [];
+
+    setReferrals(records);
+    setTotalReferralCount(records.length);
   };
 
   const generateCreatorReconciliation = async () => {
@@ -6155,17 +6205,26 @@ const exportSolarReferralsCsv = async (
       : []),
   ];
 
-  const tabs = isSolarMitraOnly
-  ? allTabs.filter((tab) =>
-      [
+  const tabs = allTabs.filter((tab) => {
+    if (
+      tab.key === 'REFERRALS' &&
+      !canViewReferrals
+    ) {
+      return false;
+    }
+
+    if (isSolarMitraOnly) {
+      return [
         'OVERVIEW',
         'MITRAS',
         'REFERRALS',
         'MY_NETWORK',
         'MY_EARNINGS',
-      ].includes(tab.key),
-    )
-  : allTabs;
+      ].includes(tab.key);
+    }
+
+    return true;
+  });
 
   if (loading) {
     return (
@@ -6264,7 +6323,7 @@ const exportSolarReferralsCsv = async (
 
             <SummaryCard
               title="Total Referrals"
-              value={referrals.length}
+              value={totalReferralCount ?? '—'}
               subtitle="Leads created directly"
             />
 
@@ -6283,8 +6342,11 @@ const exportSolarReferralsCsv = async (
             />
           </div>
 
-          <div className="grid gap-5 xl:grid-cols-2">
-            <div className="rounded-2xl bg-white p-5 shadow-sm">
+          <div className={`grid gap-5 ${
+              canViewReferrals ? 'xl:grid-cols-2' : ''
+            }`}>
+            {canViewReferrals && (
+<div className="rounded-2xl bg-white p-5 shadow-sm">
               <div className="flex items-center justify-between">
                 <h2 className="text-lg font-black text-gray-900">
                   Referral Progress
@@ -6354,8 +6416,9 @@ const exportSolarReferralsCsv = async (
                 )}
               </div>
             </div>
+)}
 
-            <div className="rounded-2xl bg-white p-5 shadow-sm">
+<div className="rounded-2xl bg-white p-5 shadow-sm">
               <div className="flex items-center justify-between">
                 <h2 className="text-lg font-black text-gray-900">
                   Payout Position
@@ -9268,7 +9331,7 @@ setMitraCollectionStatus('');
   </div>
 )}
 
-      {activeTab === 'REFERRALS' && (
+      {canViewReferrals && activeTab === 'REFERRALS' && (
   <div className="rounded-2xl bg-white p-4 shadow-sm md:p-5">
     <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
       <div>
