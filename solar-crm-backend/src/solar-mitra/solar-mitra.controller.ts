@@ -433,17 +433,24 @@ async listReferrals(
       ),
     );
 
+  const creatorRestricted =
+    !this.isFranchiseManager(req.user);
+
   const referrals =
     await this.service.listReferrals(
       query,
+      creatorRestricted,
     );
 
-  return referrals.filter(
-    (item: any) =>
-      allowedMitraIds.has(
-        Number(item.solarMitraId),
-      ),
-  );
+  return referrals
+    .filter((item: any) =>
+      allowedMitraIds.has(Number(item.solarMitraId)),
+    )
+    .map((item) =>
+      creatorRestricted
+        ? this.service.sanitizeReferralForCreator(item)
+        : item,
+    );
 }
 
 @Get('referrals/:id')
@@ -494,7 +501,12 @@ async referralDetail(
     }
   }
 
-  return referral;
+  return (
+    this.hasFullSolarMitraVisibility(req.user) ||
+    this.isFranchiseManager(req.user)
+  )
+    ? referral
+    : this.service.sanitizeReferralForCreator(referral);
 }
 
 
@@ -698,17 +710,24 @@ if (
       ),
     );
 
+  const creatorRestricted =
+    !this.isFranchiseManager(req.user);
+
   const payouts =
     await this.service.listPayouts(
       query,
+      creatorRestricted,
     );
 
-  return payouts.filter(
-    (item: any) =>
-      allowedMitraIds.has(
-        Number(item.solarMitraId),
-      ),
-  );
+  return payouts
+    .filter((item: any) =>
+      allowedMitraIds.has(Number(item.solarMitraId)),
+    )
+    .map((item) =>
+      creatorRestricted
+        ? this.service.sanitizePayoutForCreator(item)
+        : item,
+    );
 }
 
 @Get('payouts/:id/payment-details')
@@ -793,7 +812,13 @@ if (
     }
   }
 
-  return payout;
+  return (
+    this.hasFullSolarMitraVisibility(req.user) ||
+    this.isFranchiseManager(req.user) ||
+    roles.includes(UserRole.ACCOUNT_MANAGER)
+  )
+    ? payout
+    : this.service.sanitizePayoutForCreator(payout);
 }
 
 @Get('creator-payouts/:id/settlement-preview')
@@ -2237,7 +2262,7 @@ async createReferralByStaff(
     }
   }
 
-  return this.service.createReferralForMitra(
+  const referral = await this.service.createReferralForMitra(
     solarMitraId,
     body,
     SolarMitraReferralSourceType.STAFF,
@@ -2247,6 +2272,13 @@ async createReferralByStaff(
       type: 'STAFF',
     },
   );
+
+  return (
+    this.hasFullSolarMitraVisibility(req.user) ||
+    this.isFranchiseManager(req.user)
+  )
+    ? referral
+    : this.service.sanitizeReferralForCreator(referral);
 }
 
   @Get(':id')

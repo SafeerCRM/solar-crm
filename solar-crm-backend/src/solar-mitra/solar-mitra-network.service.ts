@@ -3894,12 +3894,11 @@ recoveredAmount:
       `
       SELECT
         p.id,
-        p."projectId",
-        p."referralId",
+
         p."sourceSolarMitraId",
         p."sourceSolarMitraName",
 
-        d."customerName",
+        TRUE AS "customerDetailsRestricted",
 
         p."networkLevel",
         p."payoutAmount",
@@ -3931,7 +3930,6 @@ p."payrollId",
 p."payrollReservedAt",
 
         p."cancelledAt",
-        p."cancellationReason",
 
         p."recoveryAmount",
         p."recoveredAmount",
@@ -3947,9 +3945,6 @@ p."payrollReservedAt",
 
       INNER JOIN public.solar_mitra_network_pool pool
         ON pool.id = p."poolId"
-
-      LEFT JOIN public.solar_mitra_payout d
-        ON d.id = pool."directPayoutId"
 
       WHERE ${whereClause}
 

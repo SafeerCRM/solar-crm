@@ -3859,7 +3859,74 @@ return this.dataSource.transaction(
 }
 
 
-async listReferrals(query: any) {
+
+private buildCreatorPerformanceRecord(
+  record: any,
+  allowedFields: string[],
+) {
+  const result: Record<string, any> = {
+    customerDetailsRestricted: true,
+  };
+
+  for (const field of allowedFields) {
+    if (Object.prototype.hasOwnProperty.call(record, field)) {
+      result[field] = record[field];
+    }
+  }
+
+  return result;
+}
+
+sanitizeReferralForCreator(referral: any) {
+  return {
+    ...this.buildCreatorPerformanceRecord(referral, [
+      'id',
+      'solarMitraId',
+      'solarMitraName',
+      'solarMitraBusinessName',
+      'solarMitraPhone',
+      'solarMitraAddress',
+      'solarMitraArea',
+      'solarMitraCity',
+      'sourceType',
+      'status',
+      'payoutAmountSnapshot',
+      'requiredPaymentPercentageSnapshot',
+      'payoutTermsSnapshottedAt',
+      'createdAt',
+      'updatedAt',
+    ]),
+    hasLinkedLead: Boolean(referral.linkedLeadId),
+    hasLinkedMeeting: Boolean(referral.linkedMeetingId),
+    hasLinkedProject: Boolean(referral.linkedProjectId),
+  };
+}
+
+sanitizePayoutForCreator(payout: any) {
+  return this.buildCreatorPerformanceRecord(payout, [
+    'id',
+    'solarMitraId',
+    'solarMitraName',
+    'solarMitraBusinessName',
+    'referralId',
+    'payoutAmount',
+    'requiredProjectPaymentPercentage',
+    'qualifyingPaymentPercentage',
+    'status',
+    'eligibleAt',
+    'paidAt',
+    'cancelledAt',
+    'recoveryAmount',
+    'recoveredAmount',
+    'recoveredAt',
+    'recoveryDeductedAmount',
+    'netPaidAmount',
+    'createdAt',
+    'updatedAt',
+  ]);
+}
+
+async listReferrals(query: any, creatorRestricted = false) {
   const qb =
     this.referralRepository
       .createQueryBuilder('referral')
@@ -3870,7 +3937,17 @@ async listReferrals(query: any) {
   const search =
     String(query?.search || '').trim();
 
-  if (search) {
+  if (search && creatorRestricted) {
+    qb.andWhere(
+      `(LOWER(COALESCE(referral."solarMitraName", ''))
+          LIKE LOWER(:search) OR LOWER(COALESCE(referral."solarMitraBusinessName", ''))
+          LIKE LOWER(:search) OR LOWER(COALESCE(referral."solarMitraPhone", ''))
+          LIKE LOWER(:search) OR LOWER(COALESCE(referral."solarMitraCity", ''))
+          LIKE LOWER(:search) OR LOWER(COALESCE(referral."solarMitraArea", ''))
+          LIKE LOWER(:search))`,
+      { search: `%${search}%` },
+    );
+  } else if (search) {
     qb.andWhere(
       `(
         LOWER(
@@ -3942,7 +4019,7 @@ async listReferrals(query: any) {
     );
   }
 
-  if (query?.linkedProjectId) {
+  if (!creatorRestricted && query?.linkedProjectId) {
     qb.andWhere(
       'referral."linkedProjectId" = :projectId',
       {
@@ -4393,7 +4470,7 @@ async listCreatorPayouts(query: any) {
   }));
 }
 
-async listPayouts(query: any) {
+async listPayouts(query: any, creatorRestricted = false) {
   const qb =
     this.payoutRepository
       .createQueryBuilder('payout');
@@ -4401,7 +4478,14 @@ async listPayouts(query: any) {
   const search =
     String(query?.search || '').trim();
 
-  if (search) {
+  if (search && creatorRestricted) {
+    qb.andWhere(
+      `(LOWER(COALESCE(payout."solarMitraName", ''))
+          LIKE LOWER(:search) OR LOWER(COALESCE(payout."solarMitraBusinessName", ''))
+          LIKE LOWER(:search))`,
+      { search: `%${search}%` },
+    );
+  } else if (search) {
     qb.andWhere(
       `(
         LOWER(
@@ -4455,7 +4539,7 @@ async listPayouts(query: any) {
     );
   }
 
-  if (query?.projectId) {
+  if (!creatorRestricted && query?.projectId) {
     qb.andWhere(
       'payout."projectId" = :projectId',
       {
