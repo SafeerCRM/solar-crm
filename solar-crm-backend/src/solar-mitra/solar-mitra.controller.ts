@@ -174,6 +174,18 @@ private isFranchiseHead(
 );
 }
 
+private canViewAllReferrals(user: any): boolean {
+  return this.isOwner(user) || this.isFranchiseHead(user);
+}
+
+private canViewOwnReferrals(user: any): boolean {
+  const roles: string[] = Array.isArray(user?.roles)
+    ? user.roles
+    : [];
+
+  return roles.includes(UserRole.SOLAR_MITRA);
+}
+
 private hasFullSolarMitraVisibility(
   user: any,
 ): boolean {
@@ -396,120 +408,93 @@ async listReferrals(
 ) {
   this.assertManagementAccess(req.user);
 
-  if (this.isSolarMitraOnly(req.user)) {
-  return this.service.listMyReferrals(
-    Number(req.user.id),
-    query,
-  );
-}
+  if (this.canViewAllReferrals(req.user)) {
+    return this.service.listReferrals(query);
+  }
 
-  if (
-    this.hasFullSolarMitraVisibility(
-      req.user,
-    )
-  ) {
-    return this.service.listReferrals(
+  if (this.canViewOwnReferrals(req.user)) {
+    return this.service.listMyReferrals(
+      Number(req.user.id),
       query,
     );
   }
 
+  throw new ForbiddenException(
+    'Referral records are restricted to Owner, Solar Mitra Head and Marketing Head',
+  );
+}
+
+@Get('referrals/summary')
+async referralSummary(
+  @Req() req: any,
+) {
+  this.assertManagementAccess(req.user);
+
+  if (this.canViewAllReferrals(req.user)) {
+    return this.service.getReferralCountSummary();
+  }
+
+  if (this.canViewOwnReferrals(req.user)) {
+    return this.service.getMyReferralCountSummary(
+      Number(req.user.id),
+    );
+  }
+
+  const userId = Number(req.user.id);
+
+  if (!Number.isSafeInteger(userId) || userId <= 0) {
+    throw new ForbiddenException(
+      'Invalid authenticated user',
+    );
+  }
+
+  const scopedQuery =
+    this.isFranchiseManager(req.user)
+      ? { franchiseManagerId: userId }
+      : this.hasFullSolarMitraVisibility(req.user)
+        ? {}
+        : { createdBy: userId };
+
   const mitras =
-    await this.service.listSolarMitras(
-      this.isFranchiseManager(req.user)
-        ? {
-            franchiseManagerId:
-              Number(req.user.id),
-          }
-        : {
-            createdBy:
-              Number(req.user.id),
-          },
-    );
+    await this.service.listSolarMitras(scopedQuery);
 
-  const allowedMitraIds =
+  const allowedMitraIds = Array.from(
     new Set(
-      mitras.map((item) =>
-        Number(item.id),
-      ),
-    );
+      mitras
+        .map((item) => Number(item.id))
+        .filter(
+          (id) => Number.isSafeInteger(id) && id > 0,
+        ),
+    ),
+  );
 
-  const creatorRestricted =
-    !this.isFranchiseManager(req.user);
-
-  const referrals =
-    await this.service.listReferrals(
-      query,
-      creatorRestricted,
-    );
-
-  return referrals
-    .filter((item: any) =>
-      allowedMitraIds.has(Number(item.solarMitraId)),
-    )
-    .map((item) =>
-      creatorRestricted
-        ? this.service.sanitizeReferralForCreator(item)
-        : item,
-    );
+  return this.service.getReferralCountSummary(
+    allowedMitraIds,
+  );
 }
 
 @Get('referrals/:id')
 async referralDetail(
   @Req() req: any,
-  @Param(
-    'id',
-    ParseIntPipe,
-  )
-  id: number,
+  @Param('id', ParseIntPipe) id: number,
 ) {
   this.assertManagementAccess(req.user);
 
-  if (this.isSolarMitraOnly(req.user)) {
-  return this.service.getMyReferral(
-    Number(req.user.id),
-    id,
-  );
-}
-
-  const referral =
-    await this.service.getReferral(id);
-
-  if (
-    !this.hasFullSolarMitraVisibility(
-      req.user,
-    )
-  ) {
-    const mitra =
-      await this.service.getSolarMitra(
-        Number(
-          referral.solarMitraId,
-        ),
-      );
-
-    const allowed =
-      this.isFranchiseManager(req.user)
-        ? Number(
-            mitra.franchiseManagerId,
-          ) === Number(req.user.id)
-        : Number(mitra.createdBy) ===
-          Number(req.user.id);
-
-    if (!allowed) {
-      throw new ForbiddenException(
-        'You can only access referrals from your Solar Mitras',
-      );
-    }
+  if (this.canViewAllReferrals(req.user)) {
+    return this.service.getReferral(id);
   }
 
-  return (
-    this.hasFullSolarMitraVisibility(req.user) ||
-    this.isFranchiseManager(req.user)
-  )
-    ? referral
-    : this.service.sanitizeReferralForCreator(referral);
+  if (this.canViewOwnReferrals(req.user)) {
+    return this.service.getMyReferral(
+      Number(req.user.id),
+      id,
+    );
+  }
+
+  throw new ForbiddenException(
+    'Referral records are restricted to Owner, Solar Mitra Head and Marketing Head',
+  );
 }
-
-
 
   @Get('permissions/me')
   async getMyActionPermissions(
@@ -2273,12 +2258,12 @@ async createReferralByStaff(
     },
   );
 
-  return (
-    this.hasFullSolarMitraVisibility(req.user) ||
-    this.isFranchiseManager(req.user)
-  )
+  return this.canViewAllReferrals(req.user)
     ? referral
-    : this.service.sanitizeReferralForCreator(referral);
+    : {
+        success: true,
+        message: 'Referral submitted successfully',
+      };
 }
 
   @Get(':id')

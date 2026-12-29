@@ -3926,6 +3926,43 @@ sanitizePayoutForCreator(payout: any) {
   ]);
 }
 
+async getReferralCountSummary(
+  allowedMitraIds?: number[],
+) {
+  if (
+    allowedMitraIds !== undefined &&
+    allowedMitraIds.length === 0
+  ) {
+    return { totalReferrals: 0 };
+  }
+
+  const qb = this.referralRepository
+    .createQueryBuilder('referral')
+    .where('referral."isHidden" = false');
+
+  if (allowedMitraIds !== undefined) {
+    qb.andWhere(
+      'referral."solarMitraId" IN (:...allowedMitraIds)',
+      { allowedMitraIds },
+    );
+  }
+
+  const totalReferrals = await qb.getCount();
+
+  return { totalReferrals };
+}
+
+async getMyReferralCountSummary(
+  userId: number,
+) {
+  const mitra =
+    await this.getSolarMitraByLinkedUserId(userId);
+
+  return this.getReferralCountSummary([
+    Number(mitra.id),
+  ]);
+}
+
 async listReferrals(query: any, creatorRestricted = false) {
   const qb =
     this.referralRepository
