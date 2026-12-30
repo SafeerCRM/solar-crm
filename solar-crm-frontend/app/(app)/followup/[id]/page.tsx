@@ -455,8 +455,8 @@ const getSourcePath = () => {
   }
 
   if (followup?.leadId) {
-    return `/leads/${followup.leadId}`;
-  }
+  return `/leads/${followup.leadId}?from=followup&followupId=${followup.id}`;
+}
 
   return '';
 };

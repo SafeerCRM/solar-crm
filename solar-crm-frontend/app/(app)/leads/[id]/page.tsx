@@ -50,6 +50,26 @@ export default function LeadHistoryPage() {
   const params = useParams();
   const id = params?.id;
 
+  const [returnPath, setReturnPath] = useState('/leads');
+const [openedFromFollowup, setOpenedFromFollowup] =
+  useState(false);
+
+useEffect(() => {
+  const query = new URLSearchParams(window.location.search);
+  const fromFollowup = query.get('from') === 'followup';
+  const followupId = query.get('followupId');
+
+  setOpenedFromFollowup(fromFollowup);
+
+  setReturnPath(
+    fromFollowup
+      ? followupId && /^[1-9]\d*$/.test(followupId)
+        ? `/followup/${followupId}`
+        : '/followup'
+      : '/leads',
+  );
+}, [id]);
+
   const [data, setData] = useState<LeadHistoryResponse | null>(null);
   const [message, setMessage] = useState('');
   const [noteText, setNoteText] = useState('');
@@ -354,12 +374,14 @@ const updateFollowUpTimePart = (newTime: Dayjs | null) => {
     return (
       <div className="p-6">
         <div className="mb-6 flex justify-between">
-          <h1 className="text-2xl font-semibold">Lead History</h1>
+          <h1 className="text-2xl font-semibold">
+  {openedFromFollowup ? 'Followup - Lead History' : 'Lead History'}
+</h1>
           <Link
-            href="/leads"
+            href={returnPath}
             className="rounded bg-gray-500 px-4 py-2 text-white"
           >
-            Back
+            {openedFromFollowup ? 'Back to Followup' : 'Back'}
           </Link>
         </div>
 
@@ -377,13 +399,15 @@ const updateFollowUpTimePart = (newTime: Dayjs | null) => {
   return (
     <div className="p-6">
       <div className="mb-6 flex justify-between">
-        <h1 className="text-2xl font-semibold">Lead History</h1>
+        <h1 className="text-2xl font-semibold">
+  {openedFromFollowup ? 'Followup - Lead History' : 'Lead History'}
+</h1>
 
         <Link
-          href="/leads"
+          href={returnPath}
           className="rounded bg-gray-500 px-4 py-2 text-white"
         >
-          Back
+          {openedFromFollowup ? 'Back to Followup' : 'Back'}
         </Link>
       </div>
 

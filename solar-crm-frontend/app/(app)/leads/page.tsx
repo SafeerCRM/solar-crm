@@ -1910,11 +1910,11 @@ setSolarMitraSearch('');
 
       setMessage(`Lead call saved as ${disposition.replaceAll('_', ' ')}`);
       resetQuickLeadCallModal();
-      await fetchLeads();
+await fetchLeads(leadPage);
 
-      if (isAutoCalling && !isPaused) {
-        await callNextLead();
-      }
+if (isAutoCalling && !isPaused) {
+  await callNextLead();
+}
     } catch (err) {
       console.error(err);
       setMessage('Failed to save lead quick call outcome');

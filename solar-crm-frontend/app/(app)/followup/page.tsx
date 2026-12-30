@@ -1065,8 +1065,8 @@ const getSourceOpenPath = (f: FollowUp) => {
 }
 
   if (f.leadId) {
-    return `/leads/${f.leadId}`;
-  }
+  return `/leads/${f.leadId}?from=followup`;
+}
 
   return '';
 };
