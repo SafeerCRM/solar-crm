@@ -1,3 +1,5 @@
+import { MeetingSiteVisitFeedback } from '../whatsapp/meeting-site-visit-feedback.entity';
+
 import {
   Injectable,
   BadRequestException,
@@ -532,8 +534,134 @@ export class MeetingAccountabilityDashboardService {
     }));
   }
 
+
+  private async attachCustomerSiteVisitFeedback<
+    T extends {
+      meetingGroupId: number;
+      meeting?: {
+        meetingType?: string;
+        status?: string;
+      } | null;
+    },
+  >(rows: T[], user: any) {
+
+    const roles: string[] = Array.isArray(user?.roles)
+      ? user.roles
+      : [];
+
+    const canViewFeedback =
+      roles.includes('OWNER') ||
+      (
+        !roles.includes('SOLAR_FRANCHISE') &&
+        !roles.includes('SOLAR_STORE') &&
+        (
+          roles.includes('MARKETING_HEAD') ||
+          roles.includes('MEETING_ASSISTANT')
+        )
+      );
+
+    if (!canViewFeedback || rows.length === 0) {
+      return rows;
+    }
+
+    const groupIds = [
+      ...new Set(
+        rows
+          .map((row) => Number(row.meetingGroupId))
+          .filter(
+            (id) => Number.isSafeInteger(id) && id > 0,
+          ),
+      ),
+    ];
+
+    if (!groupIds.length) {
+      return rows;
+    }
+
+    const feedbackRows = await this.attemptRepository
+      .manager
+      .getRepository(MeetingSiteVisitFeedback)
+      .createQueryBuilder('feedback')
+      .where(
+        'feedback."meetingGroupId" IN (:...groupIds)',
+        { groupIds },
+      )
+      .distinctOn(['feedback.meetingGroupId'])
+      .orderBy('feedback.meetingGroupId', 'ASC')
+      .addOrderBy('feedback.completedAt', 'DESC')
+      .addOrderBy('feedback.id', 'DESC')
+      .getMany();
+
+    const feedbackMap = new Map(
+      feedbackRows.map((feedback) => {
+
+        let status: string = feedback.feedbackStatus;
+
+        if (status === 'PENDING') {
+          if (feedback.requestStatus === 'SENT') {
+            status = 'AWAITING_RESPONSE';
+          } else if (
+            ['FAILED', 'SKIPPED'].includes(
+              feedback.requestStatus,
+            )
+          ) {
+            status = 'NOT_SENT';
+          } else {
+            status = 'REQUEST_PENDING';
+          }
+        }
+
+        return [
+          Number(feedback.meetingGroupId),
+          {
+            id: feedback.id,
+            meetingId: feedback.meetingId,
+            meetingGroupId: feedback.meetingGroupId,
+            meetingManagerId: feedback.meetingManagerId,
+            meetingManagerName: feedback.meetingManagerName,
+            recipientName: feedback.recipientName,
+            completedAt: feedback.completedAt,
+            scheduledAt: feedback.scheduledAt,
+            status,
+            feedbackStatus: feedback.feedbackStatus,
+            requestStatus: feedback.requestStatus,
+            feedbackReason: feedback.feedbackReason,
+            requestedAt: feedback.requestedAt,
+            respondedAt: feedback.respondedAt,
+            reasonRequestedAt: feedback.reasonRequestedAt,
+            reasonReceivedAt: feedback.reasonReceivedAt,
+          },
+        ] as const;
+      }),
+    );
+
+    return rows.map((row) => {
+
+      const feedback =
+        feedbackMap.get(Number(row.meetingGroupId)) || null;
+
+      const isCompletedSiteVisit =
+        row.meeting?.meetingType === 'SITE_VISIT' &&
+        ['COMPLETED', 'CONVERTED_TO_PROJECT'].includes(
+          row.meeting?.status || '',
+        );
+
+      if (!feedback && !isCompletedSiteVisit) {
+        return row;
+      }
+
+      return {
+        ...row,
+        customerFeedback: feedback,
+        customerFeedbackStatus:
+          feedback?.status || 'NO_FEEDBACK',
+      };
+    });
+  }
+
   async getAssignments(
     filters: Record<string, any> = {},
+    user?: any,
   ) {
     const pagination =
       this.getPagination(filters);
@@ -562,7 +690,7 @@ export class MeetingAccountabilityDashboardService {
         attempts,
       );
 
-    return {
+    const report = {
       data,
       total,
 
@@ -572,6 +700,13 @@ export class MeetingAccountabilityDashboardService {
 
       totalPages: Math.ceil(
         total / pagination.limit,
+      ),
+    };
+    return {
+      ...report,
+      data: await this.attachCustomerSiteVisitFeedback(
+        report.data,
+        user,
       ),
     };
   }

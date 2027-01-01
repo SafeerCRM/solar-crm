@@ -378,9 +378,10 @@ async getOverview(
 )
 async getAssignments(
   @Query() query: Record<string, any>,
+  @Req() req: any,
 ) {
   return this.dashboardService
-    .getAssignments(query);
+    .getAssignments(query, req.user);
 }
 
 @Get('unresolved-assignments')

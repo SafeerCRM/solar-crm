@@ -6,6 +6,11 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 
 import {
+  FeedbackCard,
+  type SiteVisitFeedback,
+} from '@/app/components/meeting/CustomerSiteVisitFeedback';
+
+import {
   accountabilityApi,
   getAccountabilityError,
 } from '../api';
@@ -25,6 +30,9 @@ type MeetingDetails = {
 };
 
 type Assignment = {
+  customerFeedback?: SiteVisitFeedback | null;
+  customerFeedbackStatus?: string;
+
   id: number;
   meetingId: number;
   meetingGroupId: number;
@@ -2159,7 +2167,41 @@ export default function AssignmentsTab() {
                   )}
                 </div>
 
-                {/* Notification issues */}
+
+                {/* Customer site visit feedback */}
+
+                {item.customerFeedbackStatus && (
+                  <div>
+
+                    <FeedbackCard
+                      feedback={item.customerFeedback}
+                      status={item.customerFeedbackStatus}
+                    />
+
+                    {item.customerFeedback && (
+                      <div className="mt-2 space-y-1 text-xs text-slate-500">
+                        <p>
+                          Latest feedback for this meeting group
+                          {' | Visit ID: '}
+                          {item.customerFeedback.meetingId}
+                        </p>
+
+                        <p>
+                          Visit completed by:
+                          {' '}
+                          {item.customerFeedback.meetingManagerName || '-'}
+                          {' | '}
+                          {formatDateTime(
+                            item.customerFeedback.completedAt,
+                          )}
+                        </p>
+                      </div>
+                    )}
+
+                  </div>
+                )}
+
+{/* Notification issues */}
 
                 {(
                   item.notificationFailureReason ||
