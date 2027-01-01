@@ -212,8 +212,10 @@ export default function BirthdayPopupManager() {
     >
       <div
         className="
-          w-full max-w-lg
-          overflow-hidden
+         w-full max-w-lg
+max-h-[90dvh]
+flex flex-col
+overflow-hidden
           rounded-[2rem]
           bg-white
           shadow-2xl
@@ -221,8 +223,9 @@ export default function BirthdayPopupManager() {
       >
         <div
           className="
-            bg-gradient-to-r
-            from-orange-500
+            shrink-0
+bg-gradient-to-r
+from-orange-500
             via-yellow-400
             to-emerald-500
             px-6 py-6
@@ -254,8 +257,8 @@ export default function BirthdayPopupManager() {
           </p>
         </div>
 
-        <div className="p-6">
-          <div className="space-y-4">
+        <div className="p-6 flex flex-col min-h-0">
+  <div className="space-y-4 min-h-0 overflow-y-auto overscroll-contain">
             {birthdays.map(
               (staff) => (
                 <div
@@ -371,8 +374,8 @@ export default function BirthdayPopupManager() {
             type="button"
             onClick={closePopup}
             className="
-              mt-6 w-full
-              rounded-2xl
+              mt-6 w-full shrink-0
+rounded-2xl
               bg-gray-900
               px-5 py-3
               text-sm font-black
