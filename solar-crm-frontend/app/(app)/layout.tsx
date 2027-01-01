@@ -724,6 +724,21 @@ const navItems = [
 },
 
 {
+  name: 'Disputed Projects',
+  href: '/project/disputed-projects',
+  roles: [
+    'OWNER',
+    'PAYMENT_MANAGER',
+    'ACCOUNT_MANAGER',
+    'PROJECT_MANAGER',
+    'PAYMENT_COLLECTION_EXECUTIVE',
+    'PROJECT_EXECUTIVE',
+    'LEGAL_ADVISOR',
+  ],
+},
+
+
+{
   name: 'Franchise Payouts',
   href: '/project/franchise-payouts',
   roles: [

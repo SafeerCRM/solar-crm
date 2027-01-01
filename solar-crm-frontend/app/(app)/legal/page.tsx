@@ -1231,6 +1231,20 @@ await Promise.all([
   };
 
 
+
+  // Open a linked case directly from Disputed Projects.
+  useEffect(() => {
+    const caseId = Number(
+      new URLSearchParams(window.location.search).get('caseId'),
+    );
+
+    if (Number.isSafeInteger(caseId) && caseId > 0) {
+      void openCase(caseId);
+    }
+
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
 const uploadCaseDocument = async (
   event: React.FormEvent<HTMLFormElement>,
 ) => {

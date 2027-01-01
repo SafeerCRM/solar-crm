@@ -2,6 +2,12 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import MarkDisputedButton from '@/components/project-disputes/MarkDisputedButton';
+import {
+  getDisputeUserRoles,
+  DISPUTE_VIEW_ROLES,
+} from '@/lib/projectDisputes';
+
 import axios from 'axios';
 import { getAuthHeaders } from '@/lib/authHeaders';
 import { Capacitor } from '@capacitor/core';
@@ -63,6 +69,7 @@ const ELECTRICITY_ACTIVITY_OPTIONS = [
 ];
 
 type PaymentRow = {
+  isDisputed?: boolean;
   id: number;
   projectId: number;
   label: string;
@@ -142,6 +149,27 @@ const [summary, setSummary] = useState({
   const [status, setStatus] = useState('');
   const [pendingOnly, setPendingOnly] = useState(false);
 
+  const [disputeScope, setDisputeScope] = useState<
+    'ALL' | 'REGULAR' | 'DISPUTED'
+  >('ALL');
+
+  const [selectedDisputeRowId, setSelectedDisputeRowId] =
+    useState<number | null>(null);
+
+  const [canAccessDisputes, setCanAccessDisputes] =
+    useState(false);
+
+  useEffect(() => {
+    setCanAccessDisputes(
+      getDisputeUserRoles().some((role) =>
+        DISPUTE_VIEW_ROLES.some(
+          (allowedRole) => allowedRole === role,
+        ),
+      ),
+    );
+  }, []);
+
+
   const [
   projectWorkState,
   setProjectWorkState,
@@ -194,12 +222,13 @@ const [
   }
 };
 
-  const fetchPayments = async () => {
+  const fetchPayments = async (reset = false) => {
     try {
       setLoading(true);
 
       const res = await axios.get(`${API_BASE_URL}/project/payment-collection`, {
         params: {
+            disputeScope,
           branch,
           customerName: search,
           projectOwnerId,
@@ -216,6 +245,24 @@ subsidyActivity,
 electricityActivity,
           page,
 limit: 20,
+            ...(reset ? {
+              disputeScope: 'ALL',
+              branch: '',
+              customerName: '',
+              projectOwnerId: '',
+              month: '',
+              fromDate: '',
+              toDate: '',
+              status: '',
+              approvalStatus: '',
+              pendingOnly: '',
+              projectWorkState: '',
+              executionActivity: '',
+              loanActivity: '',
+              subsidyActivity: '',
+              electricityActivity: '',
+              page: 1,
+            } : {}),
         },
         headers: getAuthHeaders(),
       });
@@ -262,6 +309,8 @@ setSummary({
     setStatus('');
     setApprovalStatus('');
     setPendingOnly(false);
+    setDisputeScope('ALL');
+    setSelectedDisputeRowId(null);
     setProjectWorkState('');
   setExecutionActivity('');
   setLoanActivity('');
@@ -269,7 +318,9 @@ setSubsidyActivity('');
 setElectricityActivity('');
 
     setPage(1);
-    setTimeout(fetchPayments, 0);
+    if (page === 1) {
+      void fetchPayments(true);
+    }
   };
 
   const downloadPaymentCollectionCsv =
@@ -284,6 +335,7 @@ setElectricityActivity('');
         `${API_BASE_URL}/project/payment-collection/export-csv`,
         {
           params: {
+            disputeScope,
             branch,
 
             customerName:
@@ -478,6 +530,23 @@ electricityActivity,
         <h2 className="text-lg font-bold text-gray-800">Filters</h2>
 
         <div className="mt-4 grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+
+          <select
+            value={disputeScope}
+            aria-label="Project dispute classification"
+            onChange={(event) =>
+              setDisputeScope(
+                event.target.value as
+                  'ALL' | 'REGULAR' | 'DISPUTED'
+              )
+            }
+            className="rounded-xl border p-3"
+          >
+            <option value="ALL">All Projects</option>
+            <option value="REGULAR">Regular Projects</option>
+            <option value="DISPUTED">Disputed Projects</option>
+          </select>
+
           <select
   value={branch}
   onChange={(e) => setBranch(e.target.value)}
@@ -773,7 +842,19 @@ electricityActivity,
                         {item.status}
                       </span>
 
-                      {item.projectStatus && (
+                      {item.isDisputed === true && (
+      <span className="rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-800">
+        Disputed Project
+      </span>
+    )}
+
+    {item.isDisputed === false && (
+      <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-800">
+        Regular Project
+      </span>
+    )}
+
+    {item.projectStatus && (
                         <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-semibold text-gray-700">
                           Project: {item.projectStatus}
                         </span>
@@ -1071,6 +1152,44 @@ electricityActivity,
       </p>
     </div>
   </div>
+
+
+  {canAccessDisputes && (
+<div className="mt-3 rounded-xl border bg-white p-3">
+    {selectedDisputeRowId === item.id ? (
+      <div className="space-y-3">
+        <MarkDisputedButton
+          projectId={item.projectId}
+          customerName={item.customerName}
+          projectSerial={item.projectSerial}
+          source="PAYMENT_COLLECTION"
+          onChanged={() => {
+            setSelectedDisputeRowId(null);
+            void fetchPayments();
+          }}
+        />
+
+        <button
+          type="button"
+          onClick={() => setSelectedDisputeRowId(null)}
+          className="text-xs font-medium text-gray-500 hover:text-gray-800"
+        >
+          Close Dispute Actions
+        </button>
+      </div>
+    ) : (
+      <button
+        type="button"
+        onClick={() => setSelectedDisputeRowId(item.id)}
+        className="w-full rounded-lg border border-red-200 px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50"
+      >
+        {item.isDisputed
+          ? 'View Dispute'
+          : 'Dispute Actions'}
+      </button>
+    )}
+  </div>
+  )}
 
   <Link
     href={`/project/${item.projectId}`}

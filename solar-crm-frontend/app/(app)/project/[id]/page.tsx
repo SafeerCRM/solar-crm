@@ -1,5 +1,7 @@
 'use client';
 
+import MarkDisputedButton from '@/components/project-disputes/MarkDisputedButton';
+
 import ContractorWhatsappConfirmations from './ContractorWhatsappConfirmations';
 
 
@@ -5929,6 +5931,14 @@ const isLoanProcessCompleted =
   <h1 className="text-2xl font-bold text-gray-800">
     Project #{project.id} - {project.customerName || 'Unnamed Customer'}
   </h1>
+
+  <div className="mt-3">
+    <MarkDisputedButton
+      projectId={Number(projectId)}
+      source="PROJECT"
+    />
+  </div>
+
 
   <p className="mt-1 text-sm text-gray-500">
     {project.customerPhone || 'No phone'} | {project.city || 'No city'} |{' '}
