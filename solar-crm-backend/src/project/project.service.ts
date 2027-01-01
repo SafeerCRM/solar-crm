@@ -19943,6 +19943,46 @@ const projectPendingSql = `
   )
 `;
 
+const disputeScope = String(
+  query?.disputeScope ?? 'ALL',
+).trim().toUpperCase();
+
+if (!['ALL', 'REGULAR', 'DISPUTED'].includes(disputeScope)) {
+  throw new BadRequestException(
+    'Invalid dispute scope',
+  );
+}
+
+const activeDisputeExistsSql = `
+  EXISTS (
+    SELECT 1
+    FROM public.project_dispute pd
+    WHERE pd."projectId" = project.id
+      AND pd.status NOT IN ('RESOLVED', 'WITHDRAWN')
+  )
+`;
+
+const recordedDisputedAmountSql = `
+  COALESCE((
+    SELECT pd."disputedAmount"
+    FROM public.project_dispute pd
+    WHERE pd."projectId" = project.id
+      AND pd.status NOT IN ('RESOLVED', 'WITHDRAWN')
+  ), 0)
+`;
+
+const applyDisputeFilter = (queryBuilder: any) => {
+  if (disputeScope === 'DISPUTED') {
+    queryBuilder.andWhere(activeDisputeExistsSql);
+  }
+
+  if (disputeScope === 'REGULAR') {
+    queryBuilder.andWhere(
+      `NOT (${activeDisputeExistsSql})`,
+    );
+  }
+};
+
 const applyProjectOperationalFilters = (
   queryBuilder: any,
 ) => {
@@ -20118,6 +20158,8 @@ const computedPaymentStatusSql = `
   LIMIT 1
 ) AS "electricityStatus"`,
       `${projectTotalSql} AS "finalCost"`,
+      `${activeDisputeExistsSql} AS "isDisputed"`,
+      `${recordedDisputedAmountSql} AS "recordedDisputedAmount"`,
       'project.status AS "projectStatus"',
     ])
     .orderBy('payment.dueDate', 'ASC')
@@ -20134,6 +20176,7 @@ const computedPaymentStatusSql = `
   }
 
   applyProjectOperationalFilters(qb);
+applyDisputeFilter(qb);
 
   if (projectId) {
   qb.andWhere('payment.projectId = :projectId', {
@@ -20315,6 +20358,7 @@ if (projectIds.length > 0) {
   }
 
   applyProjectOperationalFilters(countQb);
+applyDisputeFilter(countQb);
 
   if (projectId) {
   countQb.andWhere('payment.projectId = :projectId', {
@@ -20426,7 +20470,12 @@ if (projectIds.length > 0) {
   .leftJoin(Project, 'project', 'project.id = payment.projectId')
   .select('project.id', 'projectId')
 .addSelect(projectTotalSql, 'finalCost')
-.addSelect(projectCollectedSql, 'collectedAmount');
+.addSelect(projectCollectedSql, 'collectedAmount')
+  .addSelect(activeDisputeExistsSql, 'isDisputed')
+  .addSelect(
+    recordedDisputedAmountSql,
+    'recordedDisputedAmount',
+  );
 
 summaryQb.where('payment.isHidden = false');
 summaryQb.andWhere('project.isHidden = false');
@@ -20438,6 +20487,7 @@ if (!canSeeAll) {
 }
 
 applyProjectOperationalFilters(summaryQb);
+applyDisputeFilter(summaryQb);
 
 if (projectId) {
   summaryQb.andWhere('payment.projectId = :projectId', {
@@ -20562,6 +20612,10 @@ const paymentCollectionSummary =
         projectTotalAmount: number;
         projectCollectedAmount: number;
         projectPendingAmount: number;
+        projectDisputedOutstanding: number;
+        projectRegularOutstanding: number;
+        disputedProjectCount: number;
+        regularProjectCount: number;
       },
       item: any,
     ) => {
@@ -20594,12 +20648,36 @@ const paymentCollectionSummary =
       result.projectPendingAmount +=
         projectPending;
 
+      const disputedOutstanding = Math.min(
+        Math.max(
+          Number(item.recordedDisputedAmount || 0),
+          0,
+        ),
+        projectPending,
+      );
+
+      result.projectDisputedOutstanding +=
+        disputedOutstanding;
+
+      result.projectRegularOutstanding +=
+        projectPending - disputedOutstanding;
+
+      if (item.isDisputed === true) {
+        result.disputedProjectCount += 1;
+      } else {
+        result.regularProjectCount += 1;
+      }
+
       return result;
     },
     {
       projectTotalAmount: 0,
       projectCollectedAmount: 0,
       projectPendingAmount: 0,
+      projectDisputedOutstanding: 0,
+      projectRegularOutstanding: 0,
+      disputedProjectCount: 0,
+      regularProjectCount: 0,
     },
   );
 
@@ -20607,6 +20685,10 @@ const {
   projectTotalAmount,
   projectCollectedAmount,
   projectPendingAmount,
+  projectDisputedOutstanding,
+  projectRegularOutstanding,
+  disputedProjectCount,
+  regularProjectCount,
 } = paymentCollectionSummary;
 
   return {
@@ -20818,6 +20900,27 @@ projectReceivedAmount,
 projectPendingAmount,
 paymentReceivedPercentage,
 
+isDisputed: row.isDisputed === true,
+
+projectDisputedOutstanding: Math.min(
+  Math.max(
+    Number(row.recordedDisputedAmount || 0),
+    0,
+  ),
+  projectPendingAmount,
+),
+
+projectRegularOutstanding:
+  projectPendingAmount -
+  Math.min(
+    Math.max(
+      Number(row.recordedDisputedAmount || 0),
+      0,
+    ),
+    projectPendingAmount,
+  ),
+
+
 projectStatus:
   row.projectStatus,
 
@@ -20853,6 +20956,10 @@ projectStatus:
   projectTotalAmount,
   projectCollectedAmount,
   projectPendingAmount,
+    projectDisputedOutstanding,
+    projectRegularOutstanding,
+    disputedProjectCount,
+    regularProjectCount,
 },
   pagination: {
     page: pageNumber,
@@ -20933,6 +21040,9 @@ projectOwnerName: string;
 totalProjectCost: number;
       amountReceived: number;
       pendingAmount: number;
+      disputeClassification: string;
+      disputedOutstanding: number;
+      regularOutstanding: number;
             paymentReceivedPercentage: number;
       projectWorkState: string;
       currentExecutionActivity: string;
@@ -21007,6 +21117,20 @@ projectOwnerName:
 totalProjectCost,
       amountReceived,
       pendingAmount,
+
+      disputeClassification:
+        row?.isDisputed === true
+          ? 'DISPUTED'
+          : 'REGULAR',
+
+      disputedOutstanding: Number(
+        row?.projectDisputedOutstanding ?? 0,
+      ),
+
+      regularOutstanding: Number(
+        row?.projectRegularOutstanding ?? pendingAmount,
+      ),
+
             paymentReceivedPercentage,
 
       projectWorkState:
@@ -21084,6 +21208,9 @@ totalProjectCost,
     'Loan Activity',
     'Subsidy Activity',
     'Electricity Activity',
+    'Dispute Classification',
+    'Disputed Outstanding',
+    'Regular Outstanding',
   ];
 
   const csvRows = [
@@ -21106,6 +21233,9 @@ totalProjectCost,
         row.loanActivity,
         row.subsidyActivity,
         row.electricityActivity,
+          row.disputeClassification,
+          row.disputedOutstanding,
+          row.regularOutstanding,
       ]
         .map(escapeCsvCell)
         .join(','),

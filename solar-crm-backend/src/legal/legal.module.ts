@@ -24,5 +24,6 @@ import { Project } from '../project/project.entity';
   ],
   controllers: [LegalController],
   providers: [LegalService],
+  exports: [LegalService],
 })
 export class LegalModule {}

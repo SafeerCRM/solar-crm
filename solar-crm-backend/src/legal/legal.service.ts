@@ -6,7 +6,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Brackets, DataSource } from 'typeorm';
+import { Repository, Brackets, DataSource, EntityManager } from 'typeorm';
 import { createClient } from '@supabase/supabase-js';
 import { randomUUID } from 'crypto';
 import { Project } from '../project/project.entity';
@@ -98,7 +98,11 @@ private assertLegalCaseAccess(
   }
 }
 
-  async createCase(body: any, user: any) {
+  async createCase(
+    body: any,
+    user: any,
+    transactionManager?: EntityManager,
+  ) {
     if (
   !body ||
   typeof body !== 'object' ||
@@ -207,7 +211,7 @@ const externalCaseNumber = validateOptionalText(
         throw new BadRequestException('Invalid advisor ID');
       }
 
-      const advisor = await this.userRepository.findOne({
+      const advisor = await (transactionManager?.getRepository(User) ?? this.userRepository).findOne({
         where: { id: advisorId, isHidden: false },
       });
 
@@ -236,7 +240,7 @@ const externalCaseNumber = validateOptionalText(
     }
 
     if (projectId !== null) {
-  const projectExists = await this.projectRepository.exist({
+  const projectExists = await (transactionManager?.getRepository(Project) ?? this.projectRepository).exist({
     where: { id: projectId },
   });
 
@@ -338,7 +342,7 @@ const nextHearingDate = validateDate(
 );
 
 
-return this.dataSource.transaction(async (manager) => {
+const persistCase = async (manager: EntityManager) => {
   const sequenceResult: Array<{ id: string }> =
     await manager.query(
       `SELECT nextval('public.legal_case_id_seq')::text AS id`,
@@ -422,7 +426,11 @@ const insertedCases: LegalCase[] = await manager.query(
 );
 
 return insertedCases[0];
-});
+};
+
+return transactionManager
+  ? persistCase(transactionManager)
+  : this.dataSource.transaction(persistCase);
 
   }
 
@@ -1569,6 +1577,27 @@ if (
   );
 }
 
+if (
+  changes.projectId !== undefined &&
+  changes.projectId !== legalCase.projectId
+) {
+  const linkedDisputes = await manager.query(
+    `
+    SELECT id
+    FROM public.project_dispute
+    WHERE "legalCaseId" = $1
+    LIMIT 1
+    `,
+    [legalCase.id],
+  );
+
+  if (linkedDisputes.length > 0) {
+    throw new BadRequestException(
+      'The project linked to a dispute-generated legal case cannot be changed',
+    );
+  }
+}
+
 Object.assign(legalCase, changes);
 
     if (Number.isSafeInteger(updatedBy) && updatedBy > 0) {
@@ -2119,6 +2148,10 @@ async uploadCaseDocument(
   file: any,
   body: any,
   user: any,
+  persistDocument?: (
+    manager: EntityManager,
+    document: LegalCaseDocument,
+  ) => Promise<LegalCaseDocument>,
 ) {
   await this.getCase(caseId, user);
 
@@ -2263,6 +2296,13 @@ async uploadCaseDocument(
           : null,
       isHidden: false,
     });
+
+    if (persistDocument) {
+      return await this.dataSource.transaction(
+        (manager) =>
+          persistDocument(manager, document),
+      );
+    }
 
     return await this.documentRepository.save(document);
   } catch (error) {

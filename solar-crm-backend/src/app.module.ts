@@ -32,6 +32,7 @@ import { PaymentModule } from './payment/payment.module';
 import { SolarMitraModule } from './solar-mitra/solar-mitra.module';
 import { SolarStoreModule } from './solar-store/solar-store.module';
 import { LegalModule } from './legal/legal.module';
+import { ProjectDisputeModule } from './project-dispute/project-dispute.module';
 import {
   MeetingAccountabilityModule,
 } from './meeting-accountability/meeting-accountability.module';
@@ -81,6 +82,7 @@ PaymentModule,
 SolarMitraModule,
 SolarStoreModule,
 LegalModule,
+ProjectDisputeModule,
 MeetingAccountabilityModule,
   ],
   controllers: [AppController],
