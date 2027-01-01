@@ -588,7 +588,7 @@ export default function DealerManpowerPage() {
           <div className="mt-4 text-3xl">👥</div>
 
           <h1 className="mt-2 text-3xl font-black">
-            Manpower Services
+            Staff Requirement
           </h1>
 
           <p className="mt-2 text-sm text-white/70">
@@ -647,7 +647,7 @@ export default function DealerManpowerPage() {
 
         {loading ? (
           <div className="rounded-2xl bg-white/10 p-8 text-center">
-            Loading manpower services...
+            Loading staff requirements...
           </div>
         ) : tab === 'SERVICES' ? (
           <section className="space-y-4">
