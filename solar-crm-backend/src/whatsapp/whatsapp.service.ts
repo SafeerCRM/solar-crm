@@ -351,6 +351,18 @@ export class WhatsappService
     'Automatically send the generated Proforma Invoice PDF to the dealer on WhatsApp when a dealer order PI is successfully generated.',
 },
 {
+  automationKey: 'LEAD_POST_CALL_MARKETING',
+  name: 'Lead Post-Call Marketing',
+  triggerType: WhatsappAutomationTriggerType.EVENT,
+  recipientType: WhatsappRecipientType.CUSTOMER,
+  templateName: 'lead_post_call_marketing_hi',
+  templateLanguage: 'hi',
+  triggerOffsetMinutes: null,
+  repeatAfterMinutes: null,
+  maxRepeatCount: null,
+  description: 'Send branded marketing information after an eligible connected lead call with customer consent.',
+},
+{
   automationKey: 'DEALER_ORDER_FEEDBACK',
   name: 'Dealer Order Satisfaction Feedback',
   triggerType: WhatsappAutomationTriggerType.EVENT,
@@ -1908,9 +1920,67 @@ async getAutomationManagementOverview() {
       triggerOffsetMinutes: automation.triggerOffsetMinutes,
       repeatAfterMinutes: automation.repeatAfterMinutes,
       maxRepeatCount: automation.maxRepeatCount,
+      marketingImageUrl:
+        automation.automationKey === 'LEAD_POST_CALL_MARKETING'
+          ? String(
+              automation.configuration?.marketingImageUrl || '',
+            )
+          : null,
       updatedAt: automation.updatedAt,
     })),
   };
+}
+
+
+async updatePostCallMarketingImage(
+  imageUrl: string,
+  changedBy: number,
+) {
+  const value = String(imageUrl || '').trim();
+
+  let parsed: URL;
+
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new BadRequestException('Valid HTTPS image URL is required');
+  }
+
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username ||
+    parsed.password ||
+    value.length > 2048
+  ) {
+    throw new BadRequestException('Valid HTTPS image URL is required');
+  }
+
+  return this.dataSource.transaction(async (manager) => {
+    const repository = manager.getRepository(WhatsappAutomation);
+
+    const automation = await repository
+      .createQueryBuilder('automation')
+      .setLock('pessimistic_write')
+      .where('automation.automationKey = :key', {
+        key: 'LEAD_POST_CALL_MARKETING',
+      })
+      .getOne();
+
+    if (!automation) {
+      throw new NotFoundException('Marketing automation not found');
+    }
+
+    automation.configuration = {
+      ...(automation.configuration || {}),
+      marketingImageUrl: value,
+      marketingImageUpdatedBy: changedBy,
+      marketingImageUpdatedAt: new Date().toISOString(),
+    };
+
+    await repository.save(automation);
+
+    return { marketingImageUrl: value };
+  });
 }
 
 async updateAutomationManagementSetting(params: {
@@ -1955,6 +2025,16 @@ async updateAutomationManagementSetting(params: {
     if (!automation) {
       throw new NotFoundException(
         'WhatsApp automation not found',
+      );
+    }
+
+    if (
+      automationKey === 'LEAD_POST_CALL_MARKETING' &&
+      params.isEnabled &&
+      !automation.configuration?.marketingImageUrl
+    ) {
+      throw new BadRequestException(
+        'Configure the marketing image before enabling automation',
       );
     }
 
@@ -2075,6 +2155,116 @@ async ensureDefaultAutomations() {
       automation,
     );
   }
+}
+
+
+async sendPostCallMarketing(input: {
+  customerName: string;
+  customerPhone: string;
+  callbackNumber: string;
+  marketingConsent: boolean;
+  sourceModule: 'LEAD' | 'TELECALLING';
+  sourceId: number;
+}) {
+  const automationKey = 'LEAD_POST_CALL_MARKETING';
+
+  if (input.marketingConsent !== true) {
+    return { sent: false, reason: 'CONSENT_REQUIRED' };
+  }
+
+  // Telecalling integration reserved for future activation.
+  if (input.sourceModule !== 'LEAD') {
+    return { sent: false, reason: 'SOURCE_NOT_ENABLED' };
+  }
+
+  const rollout = this.checkAutomationRolloutRecipient(
+    input.customerPhone,
+  );
+
+  if (
+    !rollout.recipientAllowed ||
+    !rollout.globalAutomationsEnabled ||
+    rollout.sendMode !== 'PRODUCTION'
+  ) {
+    return { sent: false, reason: 'SENDING_NOT_ALLOWED' };
+  }
+
+  const automation = await this.getAutomation(automationKey);
+
+  if (!automation?.isEnabled) {
+    return { sent: false, reason: 'AUTOMATION_DISABLED' };
+  }
+
+  if (
+    automation.templateName !== 'lead_post_call_marketing_hi' ||
+    automation.templateLanguage !== 'hi'
+  ) {
+    return { sent: false, reason: 'TEMPLATE_MISMATCH' };
+  }
+
+  const normalizeIndianPhone = (value: string) => {
+    const digits = String(value || '').replace(/\\D/g, '');
+
+    if (/^[6-9][0-9]{9}$/.test(digits)) {
+      return digits;
+    }
+
+    if (/^91[6-9][0-9]{9}$/.test(digits)) {
+      return digits.slice(2);
+    }
+
+    return '';
+  };
+
+  const customerPhone = normalizeIndianPhone(input.customerPhone);
+  const callbackNumber = normalizeIndianPhone(input.callbackNumber);
+
+  if (!customerPhone || !callbackNumber) {
+    return { sent: false, reason: 'INVALID_PHONE' };
+  }
+
+  const configuration = (automation.configuration || {}) as
+    Record<string, unknown>;
+
+  const imageUrl = String(
+    configuration.marketingImageUrl || '',
+  ).trim();
+
+  if (!imageUrl || !imageUrl.startsWith('https://')) {
+    return { sent: false, reason: 'MARKETING_IMAGE_NOT_CONFIGURED' };
+  }
+
+  const customerName =
+    String(input.customerName || '')
+      .replace(/\\s+/g, ' ')
+      .trim() || 'ग्राहक';
+
+  return this.executeAutomation({
+    automationKey,
+    recipientPhone: customerPhone,
+    recipientName: customerName,
+    referenceType: 'POST_CALL_MARKETING_PHONE',
+    referenceId: customerPhone,
+    occurrenceKey: 'first-connected-call',
+    components: [
+      {
+        type: 'header',
+        parameters: [
+          {
+            type: 'image',
+            image: { link: imageUrl },
+          },
+        ],
+      },
+      {
+        type: 'body',
+        parameters: [
+          { type: 'text', text: customerName },
+          { type: 'text', text: callbackNumber },
+        ],
+      },
+    ],
+  });
 }
 
 async executeAutomation(

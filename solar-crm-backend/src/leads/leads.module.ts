@@ -1,3 +1,4 @@
+import { WhatsappModule } from '../whatsapp/whatsapp.module';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { LeadsService } from './leads.service';
@@ -30,6 +31,7 @@ import { SolarStore } from '../solar-store/solar-store.entity';
 
 @Module({
   imports: [
+    WhatsappModule,
     TypeOrmModule.forFeature([
       LeadAssignmentHistory,
       LeadIntegrationReceipt,

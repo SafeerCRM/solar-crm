@@ -165,6 +165,11 @@ const [editingLeadName, setEditingLeadName] = useState('');
   const [callInitiated, setCallInitiated] = useState(false);
   const [hasLeftAppForCall, setHasLeftAppForCall] = useState(false);
   const [quickLeadCallNotes, setQuickLeadCallNotes] = useState('');
+  const [
+    quickLeadMarketingConsent,
+    setQuickLeadMarketingConsent,
+  ] = useState(false);
+
   const [quickLeadCallNextFollowUpDate, setQuickLeadCallNextFollowUpDate] = useState('');
   const [quickLeadCallPotential, setQuickLeadCallPotential] = useState('');
 
@@ -1653,6 +1658,7 @@ setSolarMitraSearch('');
   };
 
   const resetQuickLeadCallModal = () => {
+    setQuickLeadMarketingConsent(false);
     setQuickLeadCallModal({
       isOpen: false,
       lead: null,
@@ -1893,6 +1899,8 @@ setSolarMitraSearch('');
         {
           callStatus: disposition,
           callNotes: quickLeadCallNotes,
+          marketingConsent: quickLeadMarketingConsent,
+
           nextFollowUpDate: quickLeadCallNextFollowUpDate
             ? new Date(quickLeadCallNextFollowUpDate).toISOString()
             : undefined,
@@ -3528,6 +3536,30 @@ fetchStorageLeads(1);
             </div>
 
             <div className="grid gap-3 md:grid-cols-2">
+
+              <label className="mb-3 flex cursor-pointer items-start gap-3 rounded-xl border border-blue-200 bg-blue-50 p-3">
+                <input
+                  type="checkbox"
+                  checked={quickLeadMarketingConsent}
+                  onChange={(event) =>
+                    setQuickLeadMarketingConsent(event.target.checked)
+                  }
+                  className="mt-1 h-4 w-4 shrink-0"
+                />
+
+                <span>
+                  <span className="block text-sm font-semibold text-gray-800">
+                    Customer agreed to receive WhatsApp information
+                  </span>
+
+                  <span className="mt-1 block text-xs text-gray-600">
+                    ग्राहक ने Aditya Solars की जानकारी एवं
+                    मार्केटिंग संदेश WhatsApp पर प्राप्त करने
+                    की सहमति दी है।
+                  </span>
+                </span>
+              </label>
+
               <textarea
                 value={quickLeadCallNotes}
                 onChange={(e) => setQuickLeadCallNotes(e.target.value)}

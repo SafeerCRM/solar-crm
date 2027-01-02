@@ -7,6 +7,7 @@ const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL;
 const ROOT = '/webhooks/whatsapp/automation-management';
 
 type Automation = {
+  marketingImageUrl?: string | null;
   id: number;
   automationKey: string;
   name: string;
@@ -873,6 +874,14 @@ useEffect(() => {
                 </span>
               </div>
               <p className="mt-3 text-sm text-gray-600">{item.description || 'No description'}</p>
+
+              {isOwner &&
+                item.automationKey === 'LEAD_POST_CALL_MARKETING' && (
+                  <PostCallMarketingImageSettings
+                    initialUrl={item.marketingImageUrl || ''}
+                  />
+                )}
+
               <div className="mt-3 space-y-1 text-xs text-gray-600">
                 <p>Individual switch: <strong>{item.isEnabled ? 'ON' : 'OFF'}</strong></p>
                 <p>Trigger: {item.triggerType} · Recipient: {item.recipientType}</p>
@@ -1806,4 +1815,159 @@ useEffect(() => {
       )}
   </div>
 );
+}
+
+function PostCallMarketingImageSettings({
+  initialUrl,
+}: {
+  initialUrl: string;
+}) {
+  const [imageUrl, setImageUrl] = useState(initialUrl);
+  const [savedUrl, setSavedUrl] = useState(initialUrl);
+  const [saving, setSaving] = useState(false);
+  const [previewValid, setPreviewValid] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+
+  useEffect(() => {
+    setImageUrl(initialUrl);
+    setSavedUrl(initialUrl);
+    setPreviewValid(false);
+  }, [initialUrl]);
+
+  const saveImage = async () => {
+    if (saving || !previewValid) return;
+
+    setSaving(true);
+    setError('');
+    setSuccess('');
+
+    try {
+      const token = localStorage.getItem('token');
+
+      if (!token) {
+        throw new Error('Please log in again.');
+      }
+
+      const response = await fetch(
+        `${API_BASE_URL}${ROOT}/post-call-marketing-image`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            imageUrl: imageUrl.trim(),
+          }),
+        },
+      );
+
+      const result = await response.json().catch(() => null);
+
+      if (!response.ok) {
+        throw new Error(
+          typeof result?.message === 'string'
+            ? result.message
+            : 'Unable to save marketing image.',
+        );
+      }
+
+      setSavedUrl(result.marketingImageUrl);
+      setSuccess('Marketing image saved successfully.');
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to save image.',
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="mt-4 space-y-3 rounded-xl border border-orange-200 bg-orange-50/40 p-4">
+      <div>
+        <h4 className="font-semibold text-gray-900">
+          Lead Marketing Image
+        </h4>
+        <p className="mt-1 text-xs text-gray-600">
+          Configure the approved promotional image sent after
+          eligible connected lead calls.
+        </p>
+      </div>
+
+      <label className="block text-xs font-semibold text-gray-700">
+        Public HTTPS Image URL
+      </label>
+
+      <input
+        type="url"
+        value={imageUrl}
+        onChange={(event) => {
+          setImageUrl(event.target.value);
+          setPreviewValid(false);
+          setSuccess('');
+          setError('');
+        }}
+        placeholder="https://..."
+        className="w-full rounded-lg border bg-white p-2.5 text-sm"
+      />
+
+      {imageUrl.startsWith('https://') && (
+        <div className="rounded-lg border bg-white p-2">
+          <p className="mb-2 text-xs font-semibold text-gray-500">
+            Image Preview
+          </p>
+
+          <img
+            key={imageUrl}
+            src={imageUrl}
+            alt="Aditya Solars marketing image"
+            referrerPolicy="no-referrer"
+            onLoad={() => {
+              setPreviewValid(true);
+              setError('');
+            }}
+            onError={() => {
+              setPreviewValid(false);
+              setError('Unable to load image. Check the public URL.');
+            }}
+            className="mx-auto max-h-80 w-full rounded-lg object-contain"
+          />
+        </div>
+      )}
+
+      <p className="text-xs text-gray-500">
+        Use a publicly accessible JPG or PNG image, up to 5 MB.
+        Replace the URL whenever the approved creative changes.
+      </p>
+
+      {savedUrl && (
+        <p className="text-xs font-semibold text-green-700">
+          Marketing image configured
+        </p>
+      )}
+
+      {error && (
+        <p className="text-sm text-red-700">{error}</p>
+      )}
+
+      {success && (
+        <p className="text-sm text-green-700">{success}</p>
+      )}
+
+      <button
+        type="button"
+        disabled={
+          saving ||
+          !previewValid ||
+          imageUrl.trim() === savedUrl
+        }
+        onClick={() => void saveImage()}
+        className="rounded-lg bg-orange-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+      >
+        {saving ? 'Saving...' : 'Save Marketing Image'}
+      </button>
+    </div>
+  );
 }

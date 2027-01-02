@@ -1,3 +1,4 @@
+import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { randomUUID as createLeadAssignmentOperationKey } from 'crypto';
 import {
   LeadAssignmentService,
@@ -70,6 +71,7 @@ private readonly solarStoreRepository: Repository<SolarStore>,
   private readonly dataSource: DataSource,
   private readonly categoryRoutingService: LeadCategoryRoutingService,
   private readonly leadAssignmentService: LeadAssignmentService,
+    private readonly whatsappService: WhatsappService,
 ) {}
 
 private normalizeLeadPhone(value: unknown): string {
@@ -4059,13 +4061,21 @@ createdCount++;
     id: number,
     body: {
       callStatus?: string;
+      marketingConsent?: boolean;
       callNotes?: string;
       nextFollowUpDate?: string;
       leadPotential?: string;
     },
     user: any,
   ) {
-    return this.dataSource.transaction(async (manager) => {
+    let marketingCandidate: {
+      customerName: string;
+      customerPhone: string;
+      callerId: number;
+      sourceId: number;
+    } | undefined;
+
+    const result = await this.dataSource.transaction(async (manager) => {
     const lead = await this.lockAccessibleLeadForMutation(
       manager,
       id,
@@ -4103,6 +4113,24 @@ createdCount++;
     });
 
     await manager.getRepository(CallLog).save(callLog);
+
+    const explicitOutcome = String(
+      body.callStatus || '',
+    ).trim().toUpperCase();
+
+    if (
+      body.marketingConsent === true &&
+      ['CONNECTED', 'INTERESTED', 'CALLBACK', 'PROPOSAL_SENT']
+        .includes(explicitOutcome)
+    ) {
+      marketingCandidate = {
+        customerName: lead.name,
+        customerPhone: lead.phone,
+        callerId: currentUserId,
+        sourceId: lead.id,
+      };
+    }
+
 
     if (callStatus === 'INTERESTED') {
       lead.status = LeadStatus.INTERESTED;
@@ -4177,6 +4205,39 @@ createdCount++;
       message: 'Lead quick call saved successfully',
     };
     });
+
+    if (marketingCandidate) {
+      try {
+        const candidate = marketingCandidate;
+
+        const caller = await this.userRepository.findOne({
+          where: {
+            id: candidate.callerId,
+            isHidden: false,
+          },
+          select: ['id', 'mobileNumber'],
+        });
+
+        if (caller?.mobileNumber) {
+          await this.whatsappService.sendPostCallMarketing({
+            customerName: candidate.customerName,
+            customerPhone: candidate.customerPhone,
+            callbackNumber: caller.mobileNumber,
+            marketingConsent: true,
+            sourceModule: 'LEAD',
+            sourceId: candidate.sourceId,
+          });
+        }
+      } catch (error: any) {
+        console.error(
+          '[LEAD_POST_CALL_MARKETING]',
+          error?.message || 'WhatsApp sending failed',
+        );
+      }
+    }
+
+    return result;
+
   }
 
     async archiveLead(id: number, user: any) {

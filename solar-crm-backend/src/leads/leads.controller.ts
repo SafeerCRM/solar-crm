@@ -269,6 +269,7 @@ getSolarMitraOptions() {
     @Body()
     body: {
       callStatus?: string;
+      marketingConsent?: boolean;
       callNotes?: string;
       nextFollowUpDate?: string;
       leadPotential?: string;

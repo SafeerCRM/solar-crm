@@ -55,7 +55,39 @@ export class WhatsappController {
     MeetingAssignmentWhatsappResponseService,
 ) {}
 
-    @Get('automation-management/contractor-reminder-settings')
+
+@Patch('automation-management/post-call-marketing-image')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('OWNER')
+async updatePostCallMarketingImage(
+  @Body() body: { imageUrl: string },
+  @Req() req: Request & {
+    user?: {
+      id?: number;
+      userId?: number;
+      sub?: number;
+    };
+  },
+) {
+  const changedBy = Number(
+    req.user?.id ??
+    req.user?.userId ??
+    req.user?.sub,
+  );
+
+  if (!Number.isSafeInteger(changedBy) || changedBy <= 0) {
+    throw new UnauthorizedException(
+      'Unable to identify authenticated user',
+    );
+  }
+
+  return this.whatsappService.updatePostCallMarketingImage(
+    body?.imageUrl,
+    changedBy,
+  );
+}
+
+@Get('automation-management/contractor-reminder-settings')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('OWNER')
   async getContractorReminderSettings() {
