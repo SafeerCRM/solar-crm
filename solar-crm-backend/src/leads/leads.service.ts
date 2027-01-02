@@ -4219,7 +4219,7 @@ createdCount++;
         });
 
         if (caller?.mobileNumber) {
-          await this.whatsappService.sendPostCallMarketing({
+          const marketingResult = await this.whatsappService.sendPostCallMarketing({
             customerName: candidate.customerName,
             customerPhone: candidate.customerPhone,
             callbackNumber: caller.mobileNumber,
@@ -4227,6 +4227,18 @@ createdCount++;
             sourceModule: 'LEAD',
             sourceId: candidate.sourceId,
           });
+
+      console.log(
+        '[LEAD_POST_CALL_MARKETING] Result:',
+        JSON.stringify({
+          leadId: candidate.sourceId,
+          sent: marketingResult.sent,
+          reason: 'reason' in marketingResult
+            ? marketingResult.reason
+            : null,
+        }),
+      );
+
         }
       } catch (error: any) {
         console.error(

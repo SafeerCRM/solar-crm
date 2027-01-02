@@ -2203,7 +2203,7 @@ async sendPostCallMarketing(input: {
   }
 
   const normalizeIndianPhone = (value: string) => {
-    const digits = String(value || '').replace(/\\D/g, '');
+    const digits = String(value || '').replace(/\D/g, '');
 
     if (/^[6-9][0-9]{9}$/.test(digits)) {
       return digits;
@@ -2236,7 +2236,7 @@ async sendPostCallMarketing(input: {
 
   const customerName =
     String(input.customerName || '')
-      .replace(/\\s+/g, ' ')
+      .replace(/\s+/g, ' ')
       .trim() || 'ग्राहक';
 
   return this.executeAutomation({
